@@ -31,3 +31,14 @@ backups/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# PocketBase executable and archives
+pocketbase/pocketbase.exe
+pocketbase/pocketbase.zip
+
+# PocketBase local database
+pocketbase/pb_data/
+
+# Temporary schema archive
+family-budget-pocketbase-schema.zip
+family-budget-pocketbase-schema/
