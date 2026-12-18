@@ -42,3 +42,26 @@ pocketbase/pb_data/
 # Temporary schema archive
 family-budget-pocketbase-schema.zip
 family-budget-pocketbase-schema/
+
+# Flutter
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+build/
+
+# Android
+android/local.properties
+android/.gradle/
+android/key.properties
+
+# iOS
+ios/Pods/
+ios/.symlinks/
+ios/Flutter/ephemeral/
+
+# PocketBase backups
+pocketbase/pb_data-before-*/
+
+# Allow environment example templates
+!.env.*.example

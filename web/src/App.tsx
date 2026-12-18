@@ -1,0 +1,438 @@
+import { useEffect, useState } from 'react'
+import { Link, NavLink, Route, Routes, useNavigate } from 'react-router-dom'
+import {
+  ArrowDownLeft, ArrowRight, ArrowUpRight, Bell, ChevronDown, ChevronLeft,
+  CircleHelp, CreditCard, FileChartColumnIncreasing, Home, LayoutGrid, LogOut,
+  ArrowRightLeft, Menu, MoreHorizontal, Plus, RefreshCw, Search, Settings, ShoppingBasket, SlidersHorizontal, Sparkles,
+  Tags, Wallet, X, UsersRound, ChefHat,
+} from 'lucide-react'
+import {
+  Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Line, LineChart, Pie, PieChart, ResponsiveContainer,
+  Tooltip, XAxis, YAxis,
+} from 'recharts'
+import { AuthProvider, useAuth } from './auth/AuthContext'
+import { ForgotPasswordPage, GuestOnly, LoginPage, RegisterPage, RequireAuth } from './auth/AuthPages'
+import ProfileSettings from './auth/ProfileSettings'
+import { pocketbase } from './lib/pocketbase'
+import { ThemeProvider } from './theme/ThemeContext'
+import ThemeSettings from './theme/ThemeSettings'
+import { householdMemberAvatarUrl, HouseholdProvider, useHousehold } from './household/HouseholdContext'
+import { AcceptInvitationPage, HouseholdPage } from './household/HouseholdPage'
+import { TransactionPage } from './transactions/TransactionPage'
+import { ShoppingPage } from './shopping/ShoppingPage'
+import { RecipesPage } from './shopping/RecipesPage'
+import { ProductCategoriesPage } from './shopping/ProductCategoriesPage'
+import { CurrencyProvider, useDisplayCurrency } from './currency/CurrencyContext'
+import { WalletsPage } from './transactions/WalletsPage'
+import type { RecordModel } from 'pocketbase'
+
+type FamilyNotification = RecordModel & { household: string; actor_name?: string; event_type: 'expense' | 'income' | 'purchase' | 'other'; title: string; body?: string; link?: string; read_by?: string[] }
+
+const navigation = [
+  { label: 'Обзор', path: '/', icon: Home },
+  { label: 'Операции', path: '/transactions', icon: LayoutGrid },
+  { label: 'Кошельки', path: '/wallets', icon: Wallet },
+  { label: 'Покупки', path: '/shopping', icon: ShoppingBasket },
+  { label: 'Рецепты', path: '/recipes', icon: ChefHat },
+  { label: 'Категории', path: '/categories', icon: Tags },
+  { label: 'Бюджеты', path: '/budgets', icon: SlidersHorizontal },
+  { label: 'Отчёты', path: '/reports', icon: FileChartColumnIncreasing },
+  { label: 'Семья', path: '/family', icon: UsersRound },
+  { label: 'Настройки', path: '/settings', icon: Settings },
+]
+
+const sampleTransactions = [
+  { title: 'Продукты', meta: 'Сегодня, 13:17 · Яна', amount: '−1 250 000 ₫', category: 'Продукты', icon: '🛒', tone: 'orange', type: 'expense' },
+  { title: 'Кафе и рестораны', meta: 'Сегодня, 12:05 · Руслан', amount: '−480 000 ₫', category: 'Кафе', icon: '☕', tone: 'amber', type: 'expense' },
+  { title: 'Транспорт', meta: 'Сегодня, 09:30 · Руслан', amount: '−800 000 ₫', category: 'Транспорт', icon: '🚙', tone: 'blue', type: 'expense' },
+  { title: 'Зарплата', meta: '15 дек · Руслан', amount: '+40 000 000 ₫', category: 'Доход', icon: '↗', tone: 'green', type: 'income' },
+]
+
+const spendData = [
+  { name: '1 дек', value: 2.2 }, { name: '4 дек', value: 2.7 }, { name: '7 дек', value: 2.4 },
+  { name: '10 дек', value: 3.1 }, { name: '13 дек', value: 2.6 }, { name: '16 дек', value: 3.4 },
+  { name: '19 дек', value: 2.9 }, { name: '22 дек', value: 3.7 }, { name: '25 дек', value: 3.3 }, { name: '29 дек', value: 4.1 },
+]
+
+const categoryData = [
+  { name: 'Продукты', value: 36, color: '#20a36b' },
+  { name: 'Кафе', value: 18, color: '#f4a340' },
+  { name: 'Транспорт', value: 11, color: '#7b9df4' },
+  { name: 'Жильё', value: 10, color: '#53b8c7' },
+  { name: 'Прочее', value: 25, color: '#a68cf2' },
+]
+
+const demo = false
+
+function App() {
+  return (
+    <ThemeProvider>
+      <AuthProvider>
+        <Routes>
+          <Route path="/login" element={<GuestOnly><LoginPage /></GuestOnly>} />
+          <Route path="/register" element={<GuestOnly><RegisterPage /></GuestOnly>} />
+          <Route path="/forgot-password" element={<GuestOnly><ForgotPasswordPage /></GuestOnly>} />
+          <Route path="/accept-invite" element={<RequireAuth><HouseholdProvider><AcceptInvitationPage /></HouseholdProvider></RequireAuth>} />
+          <Route path="/*" element={<RequireAuth><HouseholdProvider><CurrencyProvider><DashboardShell /></CurrencyProvider></HouseholdProvider></RequireAuth>} />
+        </Routes>
+      </AuthProvider>
+    </ThemeProvider>
+  )
+}
+
+function DashboardShell() {
+  const navigate = useNavigate()
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [noticeOpen, setNoticeOpen] = useState(false)
+  const [ratesOpen, setRatesOpen] = useState(false)
+  const { record, logout } = useAuth()
+  const { household, members } = useHousehold()
+  const { currency, setCurrency, rates, ratesDate, refreshRates, ratesLoading, rateError } = useDisplayCurrency()
+  const displayName = record?.display_name || record?.email || 'Пользователь'
+  const initial = displayName.trim().charAt(0).toLocaleUpperCase('ru-RU')
+  const avatarUrl = record?.avatar ? pocketbase.files.getURL(record, record.avatar, { thumb: '96x96' }) : ''
+  const currentMembership = members.find((member) => member.user === record?.id)
+  const otherMember = members.find((member) => member.user !== record?.id)
+  const otherMemberAvatar = otherMember ? householdMemberAvatarUrl(otherMember, '64x64') : ''
+  const accountRole = currentMembership?.role === 'owner' ? 'Владелец семьи' : household ? 'Участник семьи' : 'Аккаунт PocketBase'
+  const [notifications, setNotifications] = useState<FamilyNotification[]>([])
+  const [notificationsLoading, setNotificationsLoading] = useState(false)
+  const [notificationsError, setNotificationsError] = useState('')
+
+  useEffect(() => {
+    if (!household?.id || !record?.id) { setNotifications([]); return }
+    let active = true
+    setNotificationsLoading(true)
+    const refreshNotifications = async () => {
+      try {
+        const filter = pocketbase.filter('household = {:household}', { household: household.id })
+        const result = await pocketbase.collection<FamilyNotification>('notifications').getList(1, 30, { filter, sort: '-created' })
+        if (active) { setNotifications(result.items); setNotificationsError('') }
+      } catch { if (active) setNotificationsError('Не удалось загрузить уведомления.') }
+      finally { if (active) setNotificationsLoading(false) }
+    }
+    void refreshNotifications()
+    let unsubscribe: (() => void) | undefined
+    void pocketbase.collection<FamilyNotification>('notifications').subscribe('*', (event) => {
+      if (event.record.household === household.id) void refreshNotifications()
+    }).then((stop) => { if (active) unsubscribe = stop; else void stop() }).catch(() => {})
+    return () => { active = false; if (unsubscribe) void unsubscribe() }
+  }, [household?.id, record?.id])
+
+  const unreadNotifications = notifications.filter((notification) => !notification.read_by?.includes(record?.id || ''))
+  async function openNotification(notification: FamilyNotification) {
+    if (record && !notification.read_by?.includes(record.id)) {
+      const readBy = [...new Set([...(notification.read_by || []), record.id])]
+      try {
+        const updated = await pocketbase.collection<FamilyNotification>('notifications').update(notification.id, { read_by: readBy })
+        setNotifications((current) => current.map((item) => item.id === updated.id ? updated : item))
+      } catch { /* Navigation should still work if marking as read fails. */ }
+    }
+    setNoticeOpen(false)
+    navigate(notification.link || '/transactions')
+  }
+
+  return (
+    <div className="app-shell" data-build="20261218-5">
+      <aside className={`sidebar ${menuOpen ? 'sidebar-open' : ''}`}>
+        <NavLink to="/" className="brand" onClick={() => setMenuOpen(false)}>
+          <span className="brand-mark"><Home size={19} strokeWidth={2.4} /></span>
+          <span>family<span className="brand-light">budget</span></span>
+        </NavLink>
+        <div className="household-switch">
+          <Link to="/profile" className="family-avatars" aria-label="Открыть личный кабинет" onClick={() => setMenuOpen(false)}><i className={avatarUrl ? 'has-avatar' : ''}>{avatarUrl ? <img src={avatarUrl} alt="" /> : (displayName || 'Я').charAt(0)}</i>{otherMember && <i className={otherMemberAvatar ? 'has-avatar' : ''}>{otherMemberAvatar ? <img src={otherMemberAvatar} alt="" /> : (otherMember.display_name || 'У').charAt(0)}</i>}</Link>
+          <NavLink to="/family" className="household-text" onClick={() => setMenuOpen(false)}><strong>{household?.name || 'Создать семью'}</strong><small>{household ? 'Общий бюджет' : 'Настроить'}</small></NavLink>
+          <NavLink to="/family" aria-label="Открыть семью" onClick={() => setMenuOpen(false)}><ChevronDown size={16} /></NavLink>
+        </div>
+        <div className="nav-caption">МЕНЮ</div>
+        <nav className="side-nav" aria-label="Основная навигация">
+          {navigation.map(({ label, path, icon: Icon }) => (
+            <NavLink key={path} to={path} end={path === '/'} onClick={() => setMenuOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+              <Icon size={19} strokeWidth={1.9} /><span>{label}</span>
+              {label === 'Операции' && <span className="nav-count">12</span>}
+            </NavLink>
+          ))}
+        </nav>
+        <div className="sidebar-spacer" />
+        <div className="sidebar-tip">
+          <span className="tip-icon"><Sparkles size={16} /></span>
+          <strong>Бюджет под контролем</strong>
+          <p>Отслеживайте общие расходы и цели семьи в одном месте.</p>
+          <button type="button" onClick={() => setNoticeOpen(true)}>Узнать больше <ArrowRight size={14} /></button>
+        </div>
+        <div className="profile-row">
+          <Link to="/profile" className="profile-avatar" aria-label="Открыть личный кабинет">{avatarUrl ? <img src={avatarUrl} alt="" /> : initial}</Link>
+          <span className="profile-name"><strong>{displayName}</strong><small>{accountRole}</small></span>
+          <button className="icon-button quiet" aria-label="Выйти" type="button" onClick={logout}><LogOut size={17} /></button>
+        </div>
+      </aside>
+
+      {menuOpen && <button className="sidebar-scrim" aria-label="Закрыть меню" onClick={() => setMenuOpen(false)} />}
+      <main className="main-area">
+        <header className="topbar">
+          <div className="topbar-left">
+            <button className="icon-button mobile-menu" aria-label="Открыть меню" onClick={() => setMenuOpen(true)}><Menu size={21} /></button>
+            <span className="breadcrumb-muted">Семья</span><ChevronLeft className="breadcrumb-chevron" size={14} /><strong>Финансы</strong>
+          </div>
+          <div className="topbar-actions">
+            <div className="rates-control"><label className="display-currency-control" title={rateError || `Курсы на ${ratesDate || 'загрузка'}`}><span>Валюта</span><select value={currency} onChange={(event) => setCurrency(event.target.value as 'USD' | 'EUR' | 'VND' | 'RUB')}><option value="USD">🇺🇸 USD $</option><option value="EUR">🇪🇺 EUR €</option><option value="VND">🇻🇳 VND ₫</option><option value="RUB">🇷🇺 RUB ₽</option></select><button type="button" onClick={() => void refreshRates()} aria-label="Обновить курсы" title={rateError || `Обновить курсы${ratesDate ? ` · дата: ${ratesDate}` : ''}`} disabled={ratesLoading}><RefreshCw size={14} className={ratesLoading ? 'spin' : ''} /></button><button type="button" onClick={() => setRatesOpen((value) => !value)} aria-label="Показать актуальные курсы" title="Показать курсы валют"><ArrowRightLeft size={14} /></button></label>{ratesOpen && <div className="rates-popover"><strong>Справочные курсы</strong><small>{ratesDate ? `Данные на ${ratesDate}` : 'Загружаем курсы…'}</small>{(['EUR', 'VND', 'RUB'] as const).map((code) => <div key={code}><span>1 USD =</span><b>{rates[code] ? `${new Intl.NumberFormat('ru-RU', { maximumFractionDigits: code === 'VND' ? 0 : 4 }).format(rates[code])} ${code}` : 'нет данных'}</b></div>)}<small>Официальные справочные значения, обновляются по мере публикации источниками.</small></div>}</div>
+            <button className="search-button" type="button"><Search size={17} /><span>Поиск</span><kbd>⌘ K</kbd></button>
+            <div className="notification-center"><button className="icon-button notification-button" aria-label="Уведомления" type="button" onClick={() => setNoticeOpen((open) => !open)}><Bell size={19} />{unreadNotifications.length > 0 && <i />}</button>{noticeOpen && <section className="notification-popover"><div className="notification-popover-heading"><div><strong>Уведомления семьи</strong><small>{unreadNotifications.length ? `${unreadNotifications.length} непрочитанных` : 'Все прочитаны'}</small></div><button className="icon-button" type="button" aria-label="Закрыть уведомления" onClick={() => setNoticeOpen(false)}><X size={15} /></button></div>{notificationsError ? <p className="notification-empty">{notificationsError}</p> : notificationsLoading ? <p className="notification-empty">Загружаем…</p> : notifications.length === 0 ? <p className="notification-empty">Здесь появятся расходы, доходы и покупки участников.</p> : <div className="notification-list">{notifications.map((notification) => <button className={`notification-item ${!notification.read_by?.includes(record?.id || '') ? 'unread' : ''}`} key={notification.id} type="button" onClick={() => void openNotification(notification)}><span className={`notification-item-icon ${notification.event_type}`}>{notification.event_type === 'income' ? '↗' : notification.event_type === 'expense' ? '−' : '•'}</span><span className="notification-item-copy"><strong>{notification.title}</strong><small>{notification.actor_name ? `${notification.actor_name} · ` : ''}{notification.body}</small><time>{new Date(notification.created).toLocaleString('ru-RU')}</time></span></button>)}</div>}</section>}</div>
+            <Link to="/profile" className="top-avatar" aria-label="Открыть личный кабинет">{avatarUrl ? <img src={avatarUrl} alt="" /> : initial}</Link>
+          </div>
+        </header>
+        <div className="page-content">
+          <Routes>
+            <Route path="/" element={<Dashboard />} />
+            <Route path="/family" element={<HouseholdPage />} />
+            <Route path="/transactions" element={<TransactionPage />} />
+            <Route path="/shopping" element={<ShoppingPage />} />
+            <Route path="/recipes" element={<RecipesPage />} />
+            <Route path="/categories" element={<ProductCategoriesPage />} />
+            <Route path="/wallets" element={<WalletsPage />} />
+            <Route path="/profile" element={<AccountPage />} />
+            {navigation.filter(({ path }) => path !== '/shopping' && path !== '/recipes' && path !== '/categories' && path !== '/transactions' && path !== '/family' && path !== '/wallets' && path !== '/settings').map(({ label, path, icon: Icon }) => <Route key={path} path={path} element={<SectionPage title={label} icon={<Icon size={22} />} />} />)}
+            <Route path="/settings" element={<SettingsPage />} />
+          </Routes>
+        </div>
+        <nav className="mobile-nav" aria-label="Мобильная навигация">
+          {navigation.slice(0, 4).map(({ label, path, icon: Icon }) => (
+            <NavLink key={path} to={path} end={path === '/'} className={({ isActive }) => `mobile-nav-item ${isActive ? 'active' : ''}`}>
+              <Icon size={19} /><span>{label === 'Операции' ? 'Операции' : label}</span>
+            </NavLink>
+          ))}
+          <NavLink to="/settings" className={({ isActive }) => `mobile-nav-item ${isActive ? 'active' : ''}`}><Settings size={19} /><span>Настройки</span></NavLink>
+          <button className="mobile-nav-item" onClick={() => setMenuOpen(true)}><MoreHorizontal size={20} /><span>Ещё</span></button>
+        </nav>
+      </main>
+    </div>
+  )
+}
+
+function SettingsPage() {
+  const navigate = useNavigate()
+  return (
+    <div className="section-page">
+      <div className="page-heading"><div><div className="eyebrow">ПЕРСОНАЛИЗАЦИЯ</div><h1>Настройки</h1><p>Настройте внешний вид Family Budget под себя.</p></div></div>
+      <ProfileSettings />
+      <ThemeSettings />
+      <button className="secondary-button settings-back" type="button" onClick={() => navigate('/')}><ArrowRight size={16} />Вернуться к обзору</button>
+    </div>
+  )
+}
+
+function AccountPage() {
+  const navigate = useNavigate()
+  return (
+    <div className="section-page account-page">
+      <div className="page-heading"><div><div className="eyebrow">ВАШ ПРОФИЛЬ</div><h1>Личный кабинет</h1><p>Имя, почта и фото профиля.</p></div></div>
+      <ProfileSettings />
+      <button className="secondary-button settings-back" type="button" onClick={() => navigate('/')}><ArrowRight size={16} />Вернуться к обзору</button>
+    </div>
+  )
+}
+
+function Dashboard() {
+  const { record } = useAuth()
+  const { household } = useHousehold()
+  const householdId = household?.id
+  const { currency, format, convert } = useDisplayCurrency()
+  const [dashboardWallets, setDashboardWallets] = useState<Array<{ id: string; name: string; currency: string; opening_balance: number; is_active: boolean }>>([])
+  const [dashboardTransactions, setDashboardTransactions] = useState<Array<{ id: string; title: string; amount: number; currency: string; type: string; occurred_at: string; wallet?: string; category?: string }>>([])
+  const [dashboardCategories, setDashboardCategories] = useState<Array<{ id: string; name: string; color?: string; operation_type: string }>>([])
+  const [chartPeriod, setChartPeriod] = useState<'day' | 'week' | 'month' | 'year'>('month')
+  const [chartType, setChartType] = useState<'area' | 'bar' | 'line' | 'pie'>('area')
+  const [selectedMonth, setSelectedMonth] = useState(() => { const now = new Date(); return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}` })
+  const [dashboardError, setDashboardError] = useState('')
+  const displayName = record?.display_name?.trim() || record?.email || 'Пользователь'
+  const greetingName = displayName.includes('@') ? displayName.split('@')[0] : displayName
+  const today = new Intl.DateTimeFormat('ru-RU', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  }).format(new Date())
+
+  useEffect(() => {
+    if (!householdId) { setDashboardWallets([]); setDashboardTransactions([]); setDashboardCategories([]); return }
+    let active = true
+    const filter = pocketbase.filter('household = {:household}', { household: householdId })
+    Promise.all([
+      pocketbase.collection('wallets').getFullList(),
+      pocketbase.collection('transactions').getFullList({ filter, sort: '-occurred_at' }),
+      pocketbase.collection('categories').getFullList({ filter, sort: 'sort_order,name' }),
+    ]).then(([wallets, transactions, categories]) => {
+      if (!active) return
+      setDashboardWallets(wallets as unknown as typeof dashboardWallets)
+      setDashboardTransactions(transactions as unknown as typeof dashboardTransactions)
+      setDashboardCategories(categories as unknown as typeof dashboardCategories)
+      setDashboardError('')
+    }).catch(() => { if (active) setDashboardError('Не удалось загрузить сводку. Проверьте соединение и обновите страницу.') })
+    return () => { active = false }
+  }, [householdId])
+
+  const [selectedYearNumber, selectedMonthNumber] = selectedMonth.split('-').map(Number)
+  const selectedMonthDate = new Date(selectedYearNumber, selectedMonthNumber - 1, 1)
+  const selectedMonthLabel = new Intl.DateTimeFormat('ru-RU', { month: 'long', year: 'numeric' }).format(selectedMonthDate)
+  const monthTransactions = dashboardTransactions.filter((item) => {
+    const date = new Date(item.occurred_at)
+    return date.getMonth() === selectedMonthNumber - 1 && date.getFullYear() === selectedYearNumber
+  })
+  const previousMonthDate = new Date(selectedYearNumber, selectedMonthNumber - 2, 1)
+  const previousMonthTransactions = dashboardTransactions.filter((item) => {
+    const date = new Date(item.occurred_at)
+    return date.getMonth() === previousMonthDate.getMonth() && date.getFullYear() === previousMonthDate.getFullYear()
+  })
+  const monthAmount = (types: string[]) => monthTransactions.reduce((total, item) => {
+    if (!types.includes(item.type)) return total
+    return total + (convert(item.amount, item.currency, currency) ?? 0)
+  }, 0)
+  const incomeTotal = monthAmount(['income', 'refund'])
+  const expenseTotal = monthAmount(['expense'])
+  const previousAmount = (rows: typeof dashboardTransactions, types: string[]) => rows.reduce((total, item) => types.includes(item.type) ? total + (convert(item.amount, item.currency, currency) ?? 0) : total, 0)
+  const previousIncomeTotal = previousAmount(previousMonthTransactions, ['income', 'refund'])
+  const previousExpenseTotal = previousAmount(previousMonthTransactions, ['expense'])
+  const percentChange = (current: number, previous: number) => previous > 0 ? ((current - previous) / previous) * 100 : null
+  const incomeChange = percentChange(incomeTotal, previousIncomeTotal)
+  const expenseChange = percentChange(expenseTotal, previousExpenseTotal)
+  const comparisonLabel = (change: number | null) => change === null ? 'Нет сравнения' : `${change > 0 ? '↑' : change < 0 ? '↓' : '•'} ${Math.abs(change).toFixed(1).replace('.', ',')}%`
+  const comparisonTone = (change: number | null, lowerIsBetter = false) => change === null || change === 0 ? '' : (lowerIsBetter ? change < 0 : change > 0) ? 'positive' : 'negative'
+  const comparisonTitle = (change: number | null) => change === null ? 'За предыдущий месяц нет операций для сравнения' : `Изменение к предыдущему месяцу: ${change > 0 ? '+' : ''}${change.toFixed(1)}%`
+  const metricMax = Math.max(incomeTotal, expenseTotal)
+  const netTotal = incomeTotal - expenseTotal
+  const range = (() => {
+    const today = new Date()
+    const isCurrentSelectedMonth = today.getFullYear() === selectedYearNumber && today.getMonth() === selectedMonthNumber - 1
+    const start = new Date((chartPeriod === 'day' || chartPeriod === 'week') && isCurrentSelectedMonth ? today : selectedMonthDate)
+    start.setHours(0, 0, 0, 0)
+    let count = 0
+    if (chartPeriod === 'day') count = 6
+    else if (chartPeriod === 'week') { start.setDate(start.getDate() - ((start.getDay() + 6) % 7)); count = 7 }
+    else if (chartPeriod === 'month') count = new Date(selectedYearNumber, selectedMonthNumber, 0).getDate()
+    else { start.setMonth(0, 1); count = 12 }
+    const buckets = Array.from({ length: count }, (_, index) => {
+      const from = new Date(start)
+      if (chartPeriod === 'day') from.setHours(index * 4)
+      else if (chartPeriod === 'week' || chartPeriod === 'month') from.setDate(start.getDate() + index)
+      else from.setMonth(index)
+      const to = new Date(from)
+      if (chartPeriod === 'day') to.setHours(to.getHours() + 4)
+      else if (chartPeriod === 'week' || chartPeriod === 'month') to.setDate(to.getDate() + 1)
+      else to.setMonth(to.getMonth() + 1)
+      const label = chartPeriod === 'day' ? `${String(from.getHours()).padStart(2, '0')}:00` : chartPeriod === 'year' ? new Intl.DateTimeFormat('ru-RU', { month: 'short' }).format(from) : chartPeriod === 'week' ? new Intl.DateTimeFormat('ru-RU', { weekday: 'short' }).format(from) : String(from.getDate())
+      return { from, to, name: label, value: 0 }
+    })
+    for (const tx of dashboardTransactions) {
+      if (tx.type !== 'expense') continue
+      const date = new Date(tx.occurred_at)
+      const bucket = buckets.find((item) => date >= item.from && date < item.to)
+      if (bucket) bucket.value += convert(tx.amount, tx.currency, currency) ?? 0
+    }
+    return buckets
+  })()
+  const selectedFrom = range[0]?.from
+  const selectedTo = range.at(-1)?.to
+  const categoryTotals = dashboardCategories.filter((category) => category.operation_type === 'expense').map((category) => ({
+    name: category.name,
+    value: dashboardTransactions.filter((tx) => { const date = new Date(tx.occurred_at); return tx.type === 'expense' && tx.category === category.id && (!selectedFrom || date >= selectedFrom) && (!selectedTo || date < selectedTo) }).reduce((sum, tx) => sum + (convert(tx.amount, tx.currency, currency) ?? 0), 0),
+    color: category.color || '#16875b',
+  })).filter((category) => category.value > 0)
+  const periodTotal = range.reduce((sum, item) => sum + item.value, 0)
+  const chartPieData = demo ? categoryData : categoryTotals
+  const chartData = demo ? spendData : range
+  const totalBalance = dashboardWallets.filter((item) => item.is_active).reduce((total, wallet) => {
+    const balance = dashboardTransactions.filter((item) => item.wallet === wallet.id).reduce((sum, item) => {
+      const amount = convert(item.amount, item.currency, wallet.currency as 'USD' | 'EUR' | 'VND' | 'RUB') ?? 0
+      return sum + (item.type === 'income' || item.type === 'refund' ? amount : item.type === 'expense' ? -amount : 0)
+    }, Number(wallet.opening_balance || 0))
+    return total + (convert(balance, wallet.currency as 'USD' | 'EUR' | 'VND' | 'RUB', currency) ?? 0)
+  }, 0)
+
+  return (
+    <>
+      <div className="page-heading">
+        <div><div className="eyebrow">{today.toLocaleUpperCase('ru-RU')}</div><h1>Добрый день, {greetingName} <span className="wave">✦</span></h1><p>Вот как обстоят дела с финансами вашей семьи.</p></div>
+        <div className="heading-actions"><label className="period-button dashboard-month-picker"><span className="period-dot" /><input type="month" aria-label="Выбрать месяц обзора" value={selectedMonth} onChange={(event) => event.target.value && setSelectedMonth(event.target.value)} /><ChevronDown size={16} /></label><NavLink className="primary-button" to="/transactions"><Plus size={18} />Добавить операцию</NavLink></div>
+      </div>
+      {dashboardError && <div className="form-message error-message" role="alert">{dashboardError}</div>}
+      {!demo && (household ? <div className="connection-banner household-connected"><UsersRound size={18} /><span><strong>Семья «{household.name}» подключена.</strong> Обзор учитывает сохранённые операции и активные счета.</span><NavLink to="/wallets">Открыть счета <ArrowRight size={15} /></NavLink></div> : <div className="connection-banner"><CircleHelp size={18} /><span><strong>Семья ещё не создана.</strong> Создайте семейный бюджет, чтобы вести общий список покупок и счета.</span><NavLink to="/family">Создать семью <ArrowRight size={15} /></NavLink></div>)}
+      <section className="summary-grid" aria-label="Сводка за месяц">
+        <NavLink to="/wallets" className="summary-card balance-card balance-card-link" aria-label="Открыть список счетов">
+          <div className="card-label">Общий баланс <span className="info-dot">i</span></div>
+          <div className="balance-amount">{demo ? '16 160 000' : new Intl.NumberFormat('ru-RU', { maximumFractionDigits: currency === 'VND' ? 0 : 2 }).format(totalBalance)} <span>{demo ? '₫' : currency}</span></div>
+          <div className="balance-caption">Текущие остатки по активным счетам</div>
+          <div className="balance-bottom"><span><i className="mini-dot green" />{demo ? '2 кошелька' : `${dashboardWallets.filter((item) => item.is_active).length} счетов`}</span><span>{demo ? 'Обновлено только что' : 'По операциям'}</span></div>
+          <div className="balance-art art-one" /><div className="balance-art art-two" />
+        </NavLink>
+        <article className="summary-card metric-card">
+          <div className="metric-top"><span className="metric-icon income-icon"><ArrowDownLeft size={17} /></span><span className={`metric-change ${comparisonTone(incomeChange)}`} title={comparisonTitle(incomeChange)}>{comparisonLabel(incomeChange)}</span></div>
+          <div className="card-label">Доходы <span className="period-label">за месяц</span></div>
+          <div className="metric-amount income-text">{demo ? '40 000 000' : new Intl.NumberFormat('ru-RU', { maximumFractionDigits: currency === 'VND' ? 0 : 2 }).format(incomeTotal)} <span>{demo ? '₫' : currency}</span></div>
+          <div className="metric-foot"><span className="metric-bar"><i style={{ width: demo ? '72%' : `${metricMax ? Math.round(incomeTotal / metricMax * 100) : 0}%` }} /></span><span>{demo ? '4 операции' : `${monthTransactions.filter((item) => item.type === 'income' || item.type === 'refund').length} операций`}</span></div>
+        </article>
+        <article className="summary-card metric-card">
+          <div className="metric-top"><span className="metric-icon expense-icon"><ArrowUpRight size={17} /></span><span className={`metric-change ${comparisonTone(expenseChange, true)}`} title={comparisonTitle(expenseChange)}>{comparisonLabel(expenseChange)}</span></div>
+          <div className="card-label">Расходы <span className="period-label">за месяц</span></div>
+          <div className="metric-amount expense-text">{demo ? '23 840 000' : new Intl.NumberFormat('ru-RU', { maximumFractionDigits: currency === 'VND' ? 0 : 2 }).format(expenseTotal)} <span>{demo ? '₫' : currency}</span></div>
+          <div className="metric-foot"><span className="metric-bar expense-bar"><i style={{ width: demo ? '52%' : `${metricMax ? Math.round(expenseTotal / metricMax * 100) : 0}%` }} /></span><span>{demo ? '28 операций' : `${monthTransactions.filter((item) => item.type === 'expense').length} операций`}</span></div>
+        </article>
+        <article className="summary-card metric-card net-card">
+          <div className="metric-top"><span className="metric-icon net-icon"><Wallet size={17} /></span><span className={`metric-change ${netTotal < 0 ? 'negative' : 'positive'}`}>{netTotal < 0 ? 'В минусе' : 'В плюсе'}</span></div>
+          <div className="card-label">Итог за месяц</div>
+          <div className="metric-amount">{demo ? '+16 160 000' : new Intl.NumberFormat('ru-RU', { maximumFractionDigits: currency === 'VND' ? 0 : 2 }).format(netTotal)} <span>{demo ? '₫' : currency}</span></div>
+          <div className="metric-foot"><span className="muted-foot">Доходы минус расходы</span></div>
+        </article>
+      </section>
+
+      <section className="dashboard-grid">
+        <article className="panel chart-panel">
+          <div className="panel-heading"><div><h2>Динамика расходов</h2><p>Всего: {format(periodTotal, currency)} · {dashboardTransactions.filter((tx) => tx.type === 'expense').length} операций</p></div><div className="chart-controls"><select className="select-button" aria-label="Период графика расходов" value={chartPeriod} onChange={(event) => setChartPeriod(event.target.value as typeof chartPeriod)}><option value="day">День</option><option value="week">Неделя</option><option value="month">Месяц</option><option value="year">Год</option></select><select className="select-button" aria-label="Вид графика расходов" value={chartType} onChange={(event) => setChartType(event.target.value as typeof chartType)}><option value="area">Область</option><option value="line">Линия</option><option value="bar">Столбцы</option><option value="pie">Круговая</option></select></div></div>
+          <div className="chart-wrap"><div className="chart-total"><strong>{demo ? "23 840 000 ₫" : format(periodTotal, currency)}</strong></div><SpendChart type={chartType} data={chartData} pieData={chartPieData} currency={currency} isDemo={demo} /></div>
+        </article>
+        <article className="panel category-panel">
+          <div className="panel-heading"><div><h2>Расходы по категориям</h2><p>За {selectedMonthLabel}</p></div><button className="icon-button subtle" aria-label="Настроить категории"><MoreHorizontal size={20} /></button></div>
+          {demo ? <><div className="donut-wrap"><ResponsiveContainer width="100%" height="100%"><PieChart><Pie data={categoryData} dataKey="value" nameKey="name" innerRadius={63} outerRadius={83} paddingAngle={3} stroke="none">{categoryData.map((item) => <Cell key={item.name} fill={item.color} />)}</Pie><Tooltip formatter={(value) => [`${value}%`, 'Доля расходов']} /></PieChart></ResponsiveContainer><div className="donut-center"><strong>23,8</strong><span>млн ₫</span></div></div><div className="category-legend">{categoryData.map((item) => <div className="legend-row" key={item.name}><i style={{ background: item.color }} /><span>{item.name}</span><strong>{item.value}%</strong></div>)}</div></> : categoryTotals.length === 0 ? <ChartEmpty /> : <><div className="donut-wrap"><ResponsiveContainer width="100%" height="100%"><PieChart><Pie data={categoryTotals} dataKey="value" nameKey="name" innerRadius={63} outerRadius={83} paddingAngle={3} stroke="none">{categoryTotals.map((item) => <Cell key={item.name} fill={item.color} />)}</Pie><Tooltip formatter={(value) => [format(Number(value), currency), 'Расходы']} /></PieChart></ResponsiveContainer><div className="donut-center"><strong>{new Intl.NumberFormat('ru-RU', { notation: 'compact', maximumFractionDigits: 1 }).format(categoryTotals.reduce((sum, item) => sum + item.value, 0))}</strong><span>{currency}</span></div></div><div className="category-legend">{categoryTotals.map((item) => <div className="legend-row" key={item.name}><i style={{ background: item.color }} /><span>{item.name}</span><strong>{format(item.value, currency)}</strong></div>)}</div></>}
+        </article>
+      </section>
+
+      <section className="lower-grid">
+        <article className="panel transactions-panel">
+          <div className="panel-heading"><div><h2>Последние операции</h2><p>Недавние движения по семейным кошелькам</p></div><NavLink to="/transactions" className="text-link">Все операции <ArrowRight size={15} /></NavLink></div>
+          {demo ? <div className="transaction-list">{sampleTransactions.slice(0, 3).map((item) => <TransactionRow key={item.title} item={item} />)}</div> : dashboardTransactions.length === 0 ? <EmptyList title="Пока нет операций" text="Добавьте первую операцию — и она появится здесь." /> : <div className="transaction-list">{dashboardTransactions.slice(0, 4).map((item) => <article className="dashboard-transaction-row" key={item.id}><span className={`transaction-icon ${item.type === 'income' ? 'tone-green' : 'tone-orange'}`}>{item.type === 'income' ? '↗' : '−'}</span><span className="transaction-copy"><strong>{item.title}</strong><small>{new Date(item.occurred_at).toLocaleDateString('ru-RU')}</small></span><b className={`transaction-amount ${item.type === 'income' ? 'income-text' : ''}`}>{item.type === 'income' ? '+' : '−'}{format(item.amount, item.currency)}</b></article>)}</div>}
+        </article>
+        <article className="panel wallets-panel">
+          <div className="panel-heading"><div><h2>Ваши кошельки</h2><p>Баланс по счетам</p></div><NavLink to="/wallets" className="text-link">Все <ArrowRight size={15} /></NavLink></div>
+          {demo ? <div className="wallet-list"><div className="wallet-row"><span className="wallet-icon wallet-green"><Wallet size={18} /></span><span className="wallet-details"><strong>Наличные</strong><small>Основной кошелёк · VND</small></span><b>8 450 000 ₫</b></div><div className="wallet-row"><span className="wallet-icon wallet-blue"><CreditCard size={18} /></span><span className="wallet-details"><strong>Банковская карта</strong><small>Общий счёт · VND</small></span><b>7 710 000 ₫</b></div><button className="add-wallet" type="button"><Plus size={16} />Добавить кошелёк</button></div> : dashboardWallets.filter((item) => item.is_active).length === 0 ? <EmptyList title="Нет счетов" text="Добавьте счёт, чтобы видеть его остаток здесь." /> : <div className="wallet-list">{dashboardWallets.filter((item) => item.is_active).slice(0, 4).map((wallet) => { const balance = dashboardTransactions.filter((item) => item.wallet === wallet.id).reduce((sum, item) => { const value = convert(item.amount, item.currency, wallet.currency as 'USD' | 'EUR' | 'VND' | 'RUB') ?? 0; return sum + (item.type === 'income' || item.type === 'refund' ? value : item.type === 'expense' ? -value : 0) }, Number(wallet.opening_balance || 0)); return <div className="wallet-row" key={wallet.id}><span className="wallet-icon wallet-green"><Wallet size={18} /></span><span className="wallet-details"><strong>{wallet.name}</strong><small>Счёт · {wallet.currency}</small></span><b>{format(balance, wallet.currency)}</b></div>})}<NavLink to="/wallets" className="add-wallet"><Plus size={16} />Управление счетами</NavLink></div>}
+        </article>
+      </section>
+      {demo && <div className="demo-note"><span className="demo-badge">ДЕМО</span> Пример интерфейса. Эти цифры не сохранены в PocketBase.</div>}
+    </>
+  )
+}
+
+function TransactionRow({ item }: { item: (typeof sampleTransactions)[number] }) {
+  return <div className="transaction-row"><span className={`transaction-icon tone-${item.tone}`}>{item.icon}</span><span className="transaction-copy"><strong>{item.title}</strong><small>{item.meta}</small></span><span className={`transaction-amount ${item.type === 'income' ? 'income-text' : ''}`}>{item.amount}</span></div>
+}
+
+function ChartEmpty() {
+  return <div className="chart-empty"><div className="empty-chart-icon"><FileChartColumnIncreasing size={22} /></div><strong>График появится здесь</strong><span>Данные отобразятся, когда появятся операции.</span></div>
+}
+
+function SpendChart({ type, data, pieData, currency, isDemo }: { type: 'area' | 'bar' | 'line' | 'pie'; data: Array<{ name: string; value: number }>; pieData: Array<{ name: string; value: number; color?: string }>; currency: string; isDemo: boolean }) {
+  const colors = ['#16875b', '#efaa4b', '#7295e8', '#55b8c4', '#a48ae5', '#df7569']
+  const formatAxis = (value: number) => isDemo ? `${value}м` : new Intl.NumberFormat('ru-RU', { notation: 'compact', maximumFractionDigits: 1 }).format(value)
+  const tooltip = (value: unknown) => [isDemo ? `${String(value)} млн ₫` : new Intl.NumberFormat('ru-RU', { maximumFractionDigits: currency === 'VND' ? 0 : 2 }).format(Number(value)) + ` ${currency}`, 'Расходы']
+  const cartesian = <><CartesianGrid vertical={false} stroke="#edf0f3" strokeDasharray="4 5" /><XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#98a0ad', fontSize: 11 }} dy={9} /><YAxis axisLine={false} tickLine={false} tickFormatter={formatAxis} /><Tooltip formatter={tooltip} contentStyle={{ border: '1px solid #e8ecf0', borderRadius: 12, boxShadow: '0 8px 20px #17203312' }} /></>
+  return <ResponsiveContainer width="100%" height="100%">{type === 'pie' ? <PieChart><Pie data={pieData} dataKey="value" nameKey="name" innerRadius={48} outerRadius={79} paddingAngle={2} stroke="none">{pieData.map((item, index) => <Cell key={item.name} fill={item.color || colors[index % colors.length]} />)}</Pie><Tooltip formatter={(value, name) => [isDemo ? `${value}%` : `${new Intl.NumberFormat('ru-RU', { maximumFractionDigits: currency === 'VND' ? 0 : 2 }).format(Number(value))} ${currency}`, name]} /></PieChart> : type === 'bar' ? <BarChart data={data} margin={{ top: 15, right: 8, left: -14, bottom: 0 }}>{cartesian}<Bar dataKey="value" fill="#16875b" radius={[5, 5, 0, 0]} maxBarSize={32} /></BarChart> : type === 'line' ? <LineChart data={data} margin={{ top: 15, right: 8, left: -14, bottom: 0 }}>{cartesian}<Line type="monotone" dataKey="value" stroke="#16875b" strokeWidth={2.5} dot={{ r: 3 }} activeDot={{ r: 5 }} /></LineChart> : <AreaChart data={data} margin={{ top: 15, right: 8, left: -14, bottom: 0 }}>{cartesian}<defs><linearGradient id="liveSpendFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#18895d" stopOpacity={0.16} /><stop offset="95%" stopColor="#18895d" stopOpacity={0} /></linearGradient></defs><Area type="monotone" dataKey="value" stroke="#16875b" strokeWidth={2.5} fill="url(#liveSpendFill)" activeDot={{ r: 5, fill: '#16875b', stroke: '#fff', strokeWidth: 3 }} /></AreaChart>}</ResponsiveContainer>
+}
+
+function EmptyList({ title, text }: { title: string; text: string }) {
+  return <div className="empty-list"><div className="empty-list-icon"><Wallet size={19} /></div><strong>{title}</strong><span>{text}</span></div>
+}
+
+function SectionPage({ title, icon }: { title: string; icon: React.ReactNode }) {
+  return <div className="section-page"><div className="page-heading"><div><div className="eyebrow">НАША СЕМЬЯ</div><h1>{title}</h1><p>Управляйте семейными финансами в разделе «{title.toLowerCase()}».</p></div></div><article className="panel section-empty"><div className="section-empty-icon">{icon}</div><h2>Раздел готовится к подключению</h2><p>Интерфейс появится здесь по мере реализации следующих этапов проекта.</p><button className="secondary-button" type="button"><ArrowRight size={16} />Вернуться к обзору</button></article></div>
+}
+
+export default App
+

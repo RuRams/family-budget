@@ -1,0 +1,121 @@
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { Check, LoaderCircle, Pencil, Plus, RefreshCw, Trash2, Wallet, X } from 'lucide-react'
+import type { RecordModel } from 'pocketbase'
+import { pocketbase } from '../lib/pocketbase'
+import { useAuth } from '../auth/AuthContext'
+import { useHousehold } from '../household/HouseholdContext'
+import { useDisplayCurrency } from '../currency/CurrencyContext'
+import { NavLink } from 'react-router-dom'
+
+type WalletRecord = RecordModel & { name: string; currency: string; household: string; wallet_type: string; opening_balance: number; is_active: boolean }
+type WalletTransaction = RecordModel & { title: string; amount: number; currency: string; type: string; occurred_at: string; description?: string; wallet?: string }
+const currencyOptions = [{ code: 'USD', flag: '🇺🇸', name: 'Доллар США' }, { code: 'EUR', flag: '🇪🇺', name: 'Евро' }, { code: 'VND', flag: '🇻🇳', name: 'Вьетнамский донг' }, { code: 'RUB', flag: '🇷🇺', name: 'Российский рубль' }]
+
+export function WalletsPage() {
+  const { record } = useAuth()
+  const { household } = useHousehold()
+  const householdId = household?.id
+  const { currency, format } = useDisplayCurrency()
+  const [wallets, setWallets] = useState<WalletRecord[]>([])
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [name, setName] = useState('')
+  const [amount, setAmount] = useState('0')
+  const [walletCurrency, setWalletCurrency] = useState<'USD' | 'EUR' | 'VND' | 'RUB'>('VND')
+  const [editingId, setEditingId] = useState('')
+  const [editingName, setEditingName] = useState('')
+  const [expandedWallet, setExpandedWallet] = useState('')
+  const [historyByWallet, setHistoryByWallet] = useState<Record<string, WalletTransaction[]>>({})
+  const [historyLoading, setHistoryLoading] = useState('')
+
+  const refresh = useCallback(async () => {
+    if (!householdId) { setWallets([]); setLoading(false); return }
+    setError('')
+    try {
+      // The PocketBase list rule already restricts results to active household members.
+      setWallets(await pocketbase.collection<WalletRecord>('wallets').getFullList())
+    } catch (reason) { setError(describeError(reason, 'Не удалось загрузить счета.')) }
+    finally { setLoading(false) }
+  }, [householdId])
+
+  useEffect(() => { void refresh() }, [refresh])
+
+  async function addWallet(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!household || !record) return
+    setSaving(true); setError(''); setNotice('')
+    try {
+      const created = await pocketbase.collection<WalletRecord>('wallets').create({
+        household: household.id, name: name.trim(), currency: walletCurrency, wallet_type: 'cash', owner: record.id,
+        opening_balance: Number(amount), opening_balance_date: new Date().toISOString(), is_shared: true, is_active: true,
+      })
+      setName(''); setAmount('0'); setNotice(`Счёт «${created.name}» добавлен.`); await refresh()
+    } catch (reason) { setError(describeError(reason, 'Не удалось создать счёт.')) }
+    finally { setSaving(false) }
+  }
+
+  async function removeWallet(wallet: WalletRecord) {
+    if (!window.confirm(`Удалить счёт «${wallet.name}» из активных? История операций останется.`)) return
+    setError(''); setNotice('')
+    try {
+      await pocketbase.collection('wallets').update(wallet.id, { is_active: false })
+      setWallets((current) => current.map((item) => item.id === wallet.id ? { ...item, is_active: false } : item))
+      setNotice(`Счёт «${wallet.name}» удалён из активных. История сохранена.`)
+    } catch (reason) { setError(describeError(reason, 'Не удалось удалить счёт.')) }
+  }
+
+  async function saveWalletName(wallet: WalletRecord) {
+    const value = editingName.trim()
+    if (!value) { setError('Введите название счёта.'); return }
+    setSaving(true); setError(''); setNotice('')
+    try {
+      const updated = await pocketbase.collection<WalletRecord>('wallets').update(wallet.id, { name: value })
+      setWallets((current) => current.map((item) => item.id === wallet.id ? { ...item, name: updated.name } : item))
+      setEditingId(''); setEditingName(''); setNotice('Название счёта изменено.')
+    } catch (reason) { setError(describeError(reason, 'Не удалось изменить название счёта.')) }
+    finally { setSaving(false) }
+  }
+
+  async function toggleHistory(wallet: WalletRecord) {
+    if (expandedWallet === wallet.id) { setExpandedWallet(''); return }
+    setExpandedWallet(wallet.id)
+    if (historyByWallet[wallet.id]) return
+    setHistoryLoading(wallet.id)
+    try {
+      const filter = pocketbase.filter('wallet = {:wallet}', { wallet: wallet.id })
+      const rows = await pocketbase.collection<WalletTransaction>('transactions').getList(1, 100, { filter, sort: '-occurred_at' })
+      setHistoryByWallet((current) => ({ ...current, [wallet.id]: rows.items }))
+    } catch (reason) { setError(describeError(reason, 'Не удалось загрузить историю счёта.')); setExpandedWallet('') }
+    finally { setHistoryLoading('') }
+  }
+
+  if (!household) return <div className="section-page"><div className="page-heading"><div><div className="eyebrow">СЕМЕЙНЫЙ БЮДЖЕТ</div><h1>Счета</h1><p>Сначала подключите семью в разделе «Семья».</p></div></div></div>
+
+  return <div className="section-page wallets-page">
+    <div className="page-heading"><div><div className="eyebrow">СЧЕТА СЕМЬИ</div><h1>Счета и кошельки</h1><p>Каждый счёт хранит баланс в своей валюте.</p></div><button className="icon-button" type="button" aria-label="Обновить список счетов" onClick={() => void refresh()}><RefreshCw size={17} /></button></div>
+    {error && <div className="form-message error-message" role="alert">{error}</div>}{notice && <div className="form-message success-message" role="status">{notice}</div>}
+    <section className="panel wallet-directory"><div className="panel-heading"><div><h2>Счета семьи</h2><p>{wallets.length} счетов · суммы отображаются в {currency}</p></div></div>
+      {loading ? <div className="household-loading"><LoaderCircle size={20} className="spin" />Загружаем счета…</div> : wallets.filter((wallet) => wallet.is_active).length === 0 ? <div className="empty-list"><strong>Активных счетов пока нет</strong><span>Добавьте счёт выше, например долларовый или донговый.</span></div> : <div className="wallet-directory-list">{wallets.filter((wallet) => wallet.is_active).map((wallet) => <div className="wallet-history-group" key={wallet.id}><article className="wallet-directory-row"><span className="wallet-directory-icon"><Wallet size={18} /></span><div className="wallet-directory-copy">{editingId === wallet.id ? <input className="wallet-name-edit" autoFocus maxLength={80} value={editingName} onChange={(event) => setEditingName(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') void saveWalletName(wallet); if (event.key === 'Escape') setEditingId('') }} aria-label="Название счёта" /> : <strong>{wallet.name}</strong>}<small>Исходная валюта: {wallet.currency} · начальный баланс {new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 }).format(wallet.opening_balance || 0)} {wallet.currency}</small></div><b>{format(wallet.opening_balance || 0, wallet.currency)}</b>{editingId === wallet.id ? <><button className="icon-button" type="button" disabled={saving} onClick={() => void saveWalletName(wallet)} aria-label="Сохранить название"><Check size={15} /></button><button className="icon-button" type="button" onClick={() => setEditingId('')} aria-label="Отменить редактирование"><X size={15} /></button></> : <button className="icon-button" type="button" onClick={() => { setEditingId(wallet.id); setEditingName(wallet.name) }} aria-label={`Изменить название ${wallet.name}`} title="Изменить название"><Pencil size={15} /></button>}<button className="icon-button wallet-remove-button" type="button" onClick={() => void removeWallet(wallet)} aria-label={`Удалить счёт ${wallet.name}`} title="Удалить счёт"><Trash2 size={15} /></button></article><button className="wallet-history-toggle" type="button" onClick={() => void toggleHistory(wallet)}>{expandedWallet === wallet.id ? 'Скрыть историю' : 'История счёта'} <span>{historyLoading === wallet.id ? 'Загружаем…' : historyByWallet[wallet.id] ? `(${historyByWallet[wallet.id].length})` : ''}</span></button>{expandedWallet === wallet.id && <div className="wallet-history-list">{historyLoading === wallet.id ? <div className="household-loading"><LoaderCircle size={16} className="spin" />Загружаем историю…</div> : !historyByWallet[wallet.id]?.length ? <div className="wallet-history-empty">Операций по этому счёту пока нет.</div> : historyByWallet[wallet.id].map((item) => <article className="wallet-history-item" key={item.id}><div className="wallet-history-item-copy"><strong>{item.title}{item.updated > item.created && <span className="edited-tag">Изменено</span>}</strong><small>{new Date(item.occurred_at).toLocaleString('ru-RU')}{item.description ? ` · ${item.description}` : ' · Комментария нет'}</small></div><b className={item.type === 'income' ? 'income-text' : ''}>{item.type === 'income' ? '+' : '−'}{format(item.amount, item.currency)}</b><NavLink className="icon-button" to={`/transactions?wallet=${wallet.id}&edit=${item.id}`} aria-label={`Редактировать операцию ${item.title}`} title="Изменить операцию и комментарий"><Pencil size={14} /></NavLink></article>)}</div>}</div>)}</div>}
+    </section>
+    <form className="panel wallet-create-card" onSubmit={addWallet}>
+      <div className="panel-heading"><div><h2><Wallet size={17} /> Добавить счёт</h2><p>Укажите валюту и начальный остаток на счёте.</p></div></div>
+      <div className="wallet-create-form wallet-multi-form">
+        <label className="field-label">Название счёта<input required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} placeholder="Например, наличные USD" /></label>
+        <label className="field-label">Валюта<select value={walletCurrency} onChange={(event) => setWalletCurrency(event.target.value as typeof walletCurrency)}>{currencyOptions.map(({ code, flag, name: label }) => <option key={code} value={code}>{flag} {code} — {label}</option>)}</select></label>
+        <label className="field-label">Начальный баланс ({walletCurrency})<input required type="number" min="0" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} /></label>
+        <button className="primary-button" disabled={saving}>{saving ? <LoaderCircle size={16} className="spin" /> : <Plus size={16} />}{saving ? 'Сохраняем…' : 'Добавить счёт'}</button>
+      </div>
+    </form>
+  </div>
+}
+
+function describeError(reason: unknown, fallback: string) {
+  if (reason && typeof reason === 'object' && 'status' in reason && reason.status === 0) return 'Нет соединения с сервером PocketBase.'
+  if (reason && typeof reason === 'object' && 'response' in reason) {
+    const response = reason.response as { message?: string; data?: Record<string, { message?: string }> }
+    return Object.values(response.data ?? {}).find((field) => field?.message)?.message ?? response.message ?? fallback
+  }
+  return reason instanceof Error ? reason.message : fallback
+}
