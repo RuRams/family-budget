@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type TouchEvent as ReactTouchEvent } from 
 import { Link, NavLink, Route, Routes, useNavigate } from 'react-router-dom'
 import {
   ArrowDownLeft, ArrowRight, ArrowUpRight, Banknote, Bell, ChevronDown, ChevronLeft,
-  CircleHelp, CreditCard, FileChartColumnIncreasing, Home, LayoutGrid, LogOut,
+  CreditCard, FileChartColumnIncreasing, Home, LayoutGrid, LogOut,
   ArrowRightLeft, Menu, MoreHorizontal, Plus, RefreshCw, Search, Settings, ShoppingBasket, SlidersHorizontal, Sparkles,
   Tags, Wallet, X, UsersRound, ChefHat,
 } from 'lucide-react'
@@ -28,6 +28,7 @@ import { excludeCurrencyExchanges, isCurrencyExchangeTransaction, pickDistinctCa
 import { MonthWheelPicker } from './components/MonthWheelPicker'
 import { CustomSelect } from './components/CustomSelect'
 import { CurrencyFlag } from './components/CurrencyFlag'
+import { QuickTransactionModal } from './components/QuickTransactionModal'
 import { GlobalSearchModal } from './components/GlobalSearchModal'
 import type { RecordModel } from 'pocketbase'
 
@@ -225,7 +226,7 @@ function DashboardShell() {
   }
 
   return (
-    <div className="app-shell" data-build="20261220-1">
+    <div className="app-shell" data-build="20261220-2">
       <aside
         className={`sidebar ${menuOpen ? 'sidebar-open' : ''}`}
         onTouchStart={startSidebarTouch}
@@ -341,6 +342,7 @@ function Dashboard() {
   const [chartType, setChartType] = useState<'area' | 'bar' | 'line' | 'pie'>('bar')
   const [selectedMonth, setSelectedMonth] = useState(() => { const now = new Date(); return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}` })
   const [dashboardError, setDashboardError] = useState('')
+  const [quickTransactionOpen, setQuickTransactionOpen] = useState(false)
   const displayName = record?.display_name?.trim() || record?.email || 'Пользователь'
   const greetingName = displayName.includes('@') ? displayName.split('@')[0] : displayName
   const today = new Intl.DateTimeFormat('ru-RU', {
@@ -350,21 +352,32 @@ function Dashboard() {
     year: 'numeric',
   }).format(new Date())
 
-  useEffect(() => {
+  async function refreshDashboard() {
     if (!householdId) { setDashboardWallets([]); setDashboardTransactions([]); setDashboardCategories([]); return }
-    let active = true
     const filter = pocketbase.filter('household = {:household}', { household: householdId })
-    Promise.all([
+    try {
+      const [wallets, transactions, categories] = await Promise.all([
       pocketbase.collection('wallets').getFullList(),
       pocketbase.collection('transactions').getFullList({ filter, sort: '-occurred_at' }),
       pocketbase.collection('categories').getFullList({ filter, sort: 'sort_order,name' }),
-    ]).then(([wallets, transactions, categories]) => {
-      if (!active) return
+      ])
       setDashboardWallets(wallets as unknown as typeof dashboardWallets)
       setDashboardTransactions(transactions as unknown as typeof dashboardTransactions)
       setDashboardCategories(categories as unknown as typeof dashboardCategories)
       setDashboardError('')
-    }).catch(() => { if (active) setDashboardError('Не удалось загрузить сводку. Проверьте соединение и обновите страницу.') })
+    } catch {
+      setDashboardError('Не удалось загрузить сводку. Проверьте соединение и обновите страницу.')
+    }
+  }
+
+  useEffect(() => {
+    if (!householdId) { setDashboardWallets([]); setDashboardTransactions([]); setDashboardCategories([]); return }
+    let active = true
+    const refresh = async () => {
+      if (!active) return
+      await refreshDashboard()
+    }
+    void refresh()
     return () => { active = false }
   }, [householdId])
 
@@ -431,11 +444,22 @@ function Dashboard() {
   const selectedFrom = range[0]?.from
   const selectedTo = range.at(-1)?.to
   const usedCategoryColors = new Set<string>()
-  const categoryTotals = dashboardCategories.filter((category) => category.operation_type === 'expense').map((category, index) => ({
-    name: category.name,
-    value: summaryTransactions.filter((tx) => { const date = new Date(tx.occurred_at); return tx.type === 'expense' && tx.category === category.id && (!selectedFrom || date >= selectedFrom) && (!selectedTo || date < selectedTo) }).reduce((sum, tx) => sum + (convert(tx.amount, tx.currency, currency) ?? 0), 0),
-    color: pickDistinctCategoryColor(category.color, usedCategoryColors, index),
-  })).filter((category) => category.value > 0).sort((a, b) => b.value - a.value)
+  const categoryTotals = dashboardCategories.filter((category) => category.operation_type === 'expense').map((category, index) => {
+    const name = category.name
+    const fixedColor = name.toLocaleLowerCase('ru-RU').includes('квартплат')
+      ? '#eab308'
+      : name.toLocaleLowerCase('ru-RU').includes('продукт')
+        ? '#00c709'
+        : name.toLocaleLowerCase('ru-RU').includes('дом') && name.toLocaleLowerCase('ru-RU').includes('быт')
+          ? '#0088ff'
+          : pickDistinctCategoryColor(category.color, usedCategoryColors, index)
+    usedCategoryColors.add(fixedColor.toLowerCase())
+    return {
+      name,
+      value: summaryTransactions.filter((tx) => { const date = new Date(tx.occurred_at); return tx.type === 'expense' && tx.category === category.id && (!selectedFrom || date >= selectedFrom) && (!selectedTo || date < selectedTo) }).reduce((sum, tx) => sum + (convert(tx.amount, tx.currency, currency) ?? 0), 0),
+      color: fixedColor,
+    }
+  }).filter((category) => category.value > 0).sort((a, b) => b.value - a.value)
   const periodTotal = range.reduce((sum, item) => sum + item.value, 0)
   const chartPieData = demo ? categoryData : categoryTotals
   const chartData = demo ? spendData : range
@@ -459,10 +483,9 @@ function Dashboard() {
     <>
       <div className="page-heading">
         <div><div className="eyebrow">{today.charAt(0).toLocaleUpperCase('ru-RU') + today.slice(1)}</div><h1>{timeOfDayGreeting()}, {greetingName} <span className="wave">✦</span></h1></div>
-        <div className="heading-actions"><MonthWheelPicker value={selectedMonth} onChange={setSelectedMonth} /><NavLink className="primary-button" to="/transactions"><Plus size={18} />Добавить операцию</NavLink></div>
+        <div className="heading-actions"><MonthWheelPicker value={selectedMonth} onChange={setSelectedMonth} /><button className="primary-button" type="button" onClick={() => setQuickTransactionOpen(true)}><Plus size={18} />Добавить операцию</button></div>
       </div>
       {dashboardError && <div className="form-message error-message" role="alert">{dashboardError}</div>}
-      {!demo && (household ? <div className="connection-banner household-connected"><UsersRound size={18} /><span><strong>Семья «{household.name}» подключена.</strong> Обзор учитывает сохранённые операции и активные счета.</span><NavLink to="/wallets">Открыть счета <ArrowRight size={15} /></NavLink></div> : <div className="connection-banner"><CircleHelp size={18} /><span><strong>Семья ещё не создана.</strong> Создайте семейный бюджет, чтобы вести общий список покупок и счета.</span><NavLink to="/family">Создать семью <ArrowRight size={15} /></NavLink></div>)}
       <section className="summary-grid" aria-label="Сводка за месяц">
         <NavLink to="/wallets" className="summary-card balance-card balance-card-link" aria-label="Открыть список счетов">
           <div className="card-label">Общий баланс <span className="info-dot">i</span></div>
@@ -471,17 +494,17 @@ function Dashboard() {
           <div className="balance-bottom"><span><i className="mini-dot green" />{demo ? '2 кошелька' : `${dashboardWallets.filter((item) => item.is_active).length} счетов`}</span><span>{demo ? 'Обновлено только что' : 'По операциям'}</span></div>
           <div className="balance-art art-one" /><div className="balance-art art-two" />
         </NavLink>
-        <NavLink to="/transactions?type=income" className="summary-card metric-card metric-card-link" aria-label="Открыть доходные операции">
-          <div className="metric-top"><span className="metric-icon income-icon"><ArrowDownLeft size={17} /></span><span className={`metric-change ${comparisonTone(incomeChange)}`} title={comparisonTitle(incomeChange)}>{comparisonLabel(incomeChange)}</span></div>
-          <div className="card-label">Доходы <span className="period-label">за месяц</span></div>
-          <div className="metric-amount income-text">{demo ? '40 000 000' : new Intl.NumberFormat('ru-RU', { maximumFractionDigits: currency === 'VND' ? 0 : 2 }).format(incomeTotal)} <span>{demo ? '₫' : currency}</span></div>
-          <div className="metric-foot"><span className="metric-bar"><i style={{ width: demo ? '72%' : `${metricMax ? Math.round(incomeTotal / metricMax * 100) : 0}%` }} /></span><span>{demo ? '4 операции' : `${monthTransactions.filter((item) => item.type === 'income' || item.type === 'refund').length} операций`}</span></div>
-        </NavLink>
         <NavLink to="/transactions?type=expense" className="summary-card metric-card metric-card-link" aria-label="Открыть расходные операции">
           <div className="metric-top"><span className="metric-icon expense-icon"><ArrowUpRight size={17} /></span><span className={`metric-change ${comparisonTone(expenseChange, true)}`} title={comparisonTitle(expenseChange)}>{comparisonLabel(expenseChange)}</span></div>
           <div className="card-label">Расходы <span className="period-label">за месяц</span></div>
           <div className="metric-amount expense-text">{demo ? '23 840 000' : new Intl.NumberFormat('ru-RU', { maximumFractionDigits: currency === 'VND' ? 0 : 2 }).format(expenseTotal)} <span>{demo ? '₫' : currency}</span></div>
           <div className="metric-foot"><span className="metric-bar expense-bar"><i style={{ width: demo ? '52%' : `${metricMax ? Math.round(expenseTotal / metricMax * 100) : 0}%` }} /></span><span>{demo ? '28 операций' : `${monthTransactions.filter((item) => item.type === 'expense').length} операций`}</span></div>
+        </NavLink>
+        <NavLink to="/transactions?type=income" className="summary-card metric-card metric-card-link" aria-label="Открыть доходные операции">
+          <div className="metric-top"><span className="metric-icon income-icon"><ArrowDownLeft size={17} /></span><span className={`metric-change ${comparisonTone(incomeChange)}`} title={comparisonTitle(incomeChange)}>{comparisonLabel(incomeChange)}</span></div>
+          <div className="card-label">Доходы <span className="period-label">за месяц</span></div>
+          <div className="metric-amount income-text">{demo ? '40 000 000' : new Intl.NumberFormat('ru-RU', { maximumFractionDigits: currency === 'VND' ? 0 : 2 }).format(incomeTotal)} <span>{demo ? '₫' : currency}</span></div>
+          <div className="metric-foot"><span className="metric-bar"><i style={{ width: demo ? '72%' : `${metricMax ? Math.round(incomeTotal / metricMax * 100) : 0}%` }} /></span><span>{demo ? '4 операции' : `${monthTransactions.filter((item) => item.type === 'income' || item.type === 'refund').length} операций`}</span></div>
         </NavLink>
         <article className="summary-card metric-card net-card">
           <div className="metric-top"><span className="metric-icon net-icon"><Wallet size={17} /></span><span className={`metric-change ${netTotal < 0 ? 'negative' : 'positive'}`}>{netTotal < 0 ? 'В минусе' : 'В плюсе'}</span></div>
@@ -500,7 +523,7 @@ function Dashboard() {
         </article>
         <article className="panel category-panel">
           <div className="panel-heading"><div><h2>Расходы по категориям</h2><p>{chartPeriodLabel}</p></div><button className="icon-button subtle" aria-label="Настроить категории"><MoreHorizontal size={20} /></button></div>
-          {chartPieData.length === 0 ? <ChartEmpty /> : <CategoryDonut items={chartPieData} currency={currency} format={format} isDemo={demo} />}
+          {chartPieData.length === 0 ? <ChartEmpty /> : <CategoryBars items={chartPieData} currency={currency} format={format} isDemo={demo} />}
         </article>
       </section>
 
@@ -515,6 +538,7 @@ function Dashboard() {
         </article>
       </section>
       {demo && <div className="demo-note"><span className="demo-badge">ДЕМО</span> Пример интерфейса. Эти цифры не сохранены в PocketBase.</div>}
+      <QuickTransactionModal open={quickTransactionOpen} onClose={() => setQuickTransactionOpen(false)} onSaved={() => void refreshDashboard()} />
     </>
   )
 }
@@ -578,6 +602,51 @@ function CategoryDonut({
         ))}
       </div>
     </>
+  )
+}
+
+function CategoryBars({
+  items,
+  currency,
+  format,
+  isDemo,
+}: {
+  items: Array<{ name: string; value: number; color: string }>
+  currency: SupportedCurrency
+  format: (value: number, currency: SupportedCurrency) => string
+  isDemo: boolean
+}) {
+  const tooltipProps = {
+    wrapperStyle: { zIndex: 20, pointerEvents: 'none' as const },
+    content: ({ active, payload, label }: { active?: boolean; payload?: ReadonlyArray<{ value?: unknown; payload?: { name?: string; color?: string } }>; label?: unknown }) => {
+      if (!active || !payload?.length) return null
+      const entry = payload[0]
+      const item = entry.payload
+      return (
+        <div className="chart-tooltip-pill">
+          <span className="chart-tooltip-dot" style={{ background: item?.color || '#16865a' }} />
+          <div className="chart-tooltip-copy">
+            <span>{item?.name || String(label)}</span>
+            <strong>{isDemo ? `${entry.value}%` : format(Number(entry.value), currency)}</strong>
+          </div>
+        </div>
+      )
+    },
+  }
+  return (
+    <div className="category-bars-wrap">
+      <ResponsiveContainer width="100%" height="100%">
+        <BarChart data={items} margin={{ top: 8, right: 4, left: -18, bottom: 0 }}>
+          <CartesianGrid vertical={false} stroke="#edf0f3" strokeDasharray="4 5" />
+          <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#98a0ad', fontSize: 9 }} interval={0} dy={7} />
+          <YAxis axisLine={false} tickLine={false} tick={{ fill: '#98a0ad', fontSize: 9 }} tickFormatter={(value) => isDemo ? `${value}%` : new Intl.NumberFormat('ru-RU', { notation: 'compact', maximumFractionDigits: 1 }).format(Number(value))} />
+          <Tooltip {...tooltipProps} cursor={{ fill: 'rgba(16,27,45,.05)' }} />
+          <Bar dataKey="value" radius={[5, 5, 0, 0]} maxBarSize={38}>
+            {items.map((item) => <Cell key={item.name} fill={item.color} />)}
+          </Bar>
+        </BarChart>
+      </ResponsiveContainer>
+    </div>
   )
 }
 

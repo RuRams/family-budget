@@ -219,7 +219,15 @@ export function TransactionPage() {
       {loading ? <div className="household-loading"><LoaderCircle size={20} className="spin" />Загружаем…</div> : visibleTransactions.length === 0 ? <div className="empty-list"><strong>{transactions.length === 0 ? 'Операций пока нет' : 'Нет операций этого типа'}</strong><span>{transactions.length === 0 ? 'Добавьте первую операцию в форме ниже.' : 'Выберите другой фильтр или добавьте операцию.'}</span></div> :
         <div className="transaction-table">
           {groupedTransactions.map(([groupKey, items]) => <section className="transaction-group" key={groupKey}>
-            <div className="transaction-group-heading"><strong>{formatTransactionGroup(groupKey, groupMode)}</strong><span>{items.length} {items.length === 1 ? 'операция' : items.length < 5 ? 'операции' : 'операций'}</span></div>
+            <div className="transaction-group-heading">
+              <strong>{formatTransactionGroup(groupKey, groupMode)}</strong>
+              <span>{groupMode === 'day'
+                ? `${format(items.reduce((sum, item) => {
+                    const converted = convert(item.amount, item.currency, currency) ?? 0
+                    return sum + (item.type === 'income' || item.type === 'refund' ? converted : item.type === 'expense' ? -converted : 0)
+                  }, 0), currency)} · `
+                : ''}{items.length} {items.length === 1 ? 'операция' : items.length < 5 ? 'операции' : 'операций'}</span>
+            </div>
             {items.map((item) => <article className="transaction-history-row" key={item.id}>
               <div className={`transaction-icon ${item.type === 'income' ? 'tone-green' : 'tone-orange'}`}>{item.type === 'income' ? '↗' : '−'}</div>
               <div className="transaction-copy"><strong>{item.title}{item.updated > item.created && <span className="edited-tag">Изменено</span>}{item.affects_balance === false && <span className="no-balance-tag">{item.type === 'income' ? 'Не суммируется' : 'Без списания'}</span>}</strong><small>{new Date(item.occurred_at).toLocaleString('ru-RU')} · {wallets.find((w) => w.id === item.wallet)?.name || 'Кошелёк'}{item.description ? ` · ${item.description}` : ''}</small></div>

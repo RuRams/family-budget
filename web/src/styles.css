@@ -351,6 +351,13 @@ body{transition:background-color .2s,color .2s}
 .transaction-form-popover .transaction-product-picker{text-align:center}
 .transaction-form-popover .balance-effect-option{align-items:center;text-align:left}
 .transaction-form-popover .transaction-submit{margin-left:auto;margin-right:auto}
+.category-bars-wrap{height:184px;margin-top:8px}
+.transaction-heading-actions .transaction-add-button{
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  text-align:center;
+}
 [data-theme="dark"] .transaction-form-popover{background:var(--variant-panel,#192433);border-color:var(--variant-border,#324151);box-shadow:0 22px 54px rgba(0,0,0,.55)}
 [data-theme="dark"] .transaction-group-heading{background:var(--variant-button,#252d3b);border:1px solid var(--variant-border,#364454)}
 [data-theme="dark"] .transaction-group-heading strong{color:#e0e8ed}
@@ -369,4 +376,18 @@ body{transition:background-color .2s,color .2s}
 @keyframes transactionPopoverIn{
   from{opacity:0;transform:translate(-50%,calc(-50% - 6px)) scale(.97)}
   to{opacity:1;transform:translate(-50%,-50%) scale(1)}
+}
+
+@media(max-width:620px){
+  .summary-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+  .summary-grid .balance-card{grid-column:1/-1;width:100%}
+  .summary-grid .net-card{display:none}
+  .heading-actions .primary-button{
+    display:grid;
+    place-items:center;
+  }
+  .heading-actions .primary-button svg{
+    margin:0;
+  }
+  .category-bars-wrap{height:220px}
 }
