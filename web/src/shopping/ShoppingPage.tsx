@@ -7,6 +7,7 @@ import { useHousehold } from '../household/HouseholdContext'
 import { useDisplayCurrency } from '../currency/CurrencyContext'
 import { createFamilyNotification } from '../notifications/createFamilyNotification'
 import { inferProductCategory, productCategoryNames } from './productCategories'
+import { formatGroupedNumber, GroupedNumberInput, parseGroupedNumber } from '../components/GroupedNumberInput'
 
 type StoreRecord = RecordModel & { name: string; address?: string; icon?: string; photo?: string; latitude?: number; longitude?: number; household: string }
 type AddressSuggestion = { display_name: string; lat: string; lon: string }
@@ -107,7 +108,7 @@ export function ShoppingPage() {
 
   function editItem(item: ShoppingItem) {
     setEditing(item); setName(item.name); setQuantity(String(item.quantity)); setUnit(item.unit); setCustomUnit(!unitOptions.includes(item.unit))
-    setUnitPrice(item.unit_price == null ? '' : String(item.unit_price)); setStoreId(item.store || '')
+    setUnitPrice(item.unit_price == null ? '' : formatGroupedNumber(String(item.unit_price))); setStoreId(item.store || '')
     setNotes(item.notes || ''); setProductCategory(item.product_category || inferProductCategory(item.name)); setPurchaseDate(item.planned_purchase_date ? item.planned_purchase_date.slice(0, 10) : ''); setPhoto(null); setRemovePhoto(false)
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
@@ -130,7 +131,7 @@ export function ShoppingPage() {
         name: name.trim(),
         quantity: Number(quantity),
         unit: unit.trim(),
-        unit_price: unitPrice === '' ? 0 : Number(unitPrice),
+        unit_price: unitPrice === '' ? 0 : parseGroupedNumber(unitPrice),
         currency: household.base_currency,
         is_purchased: editing?.is_purchased ?? false,
         planned_purchase_date: purchaseDate ? `${purchaseDate} 00:00:00.000Z` : '',
@@ -293,7 +294,7 @@ export function ShoppingPage() {
         <label className="field-label">Категория товара<select value={productCategory} onChange={(event) => setProductCategory(event.target.value)}><option value="">Автоопределить</option>{productCategoryNames.map((category) => <option key={category} value={category}>{category}</option>)}</select></label>
         <label className="field-label">Количество<input required type="number" min="0.01" step="0.01" value={quantity} onChange={(event) => setQuantity(event.target.value)} /></label>
         <label className="field-label">Единица{customUnit ? <div className="custom-unit-control"><input required maxLength={24} value={unit} onChange={(event) => setUnit(event.target.value)} placeholder="Введите единицу" /><button className="unit-picker-back" type="button" onClick={() => { setCustomUnit(false); setUnit('шт') }}>Из списка</button></div> : <select value={unit} onChange={(event) => { if (event.target.value === '__custom') { setCustomUnit(true); setUnit('') } else setUnit(event.target.value) }}>{unitOptions.map((option) => <option key={option} value={option}>{option}</option>)}<option value="__custom">Своя единица…</option></select>}</label>
-        <label className="field-label">Цена за единицу ({household.base_currency})<input type="number" min="0" step="0.01" value={unitPrice} onChange={(event) => setUnitPrice(event.target.value)} placeholder="Неизвестно" /></label>
+        <label className="field-label">Цена за единицу ({household.base_currency})<GroupedNumberInput value={unitPrice} onValueChange={setUnitPrice} placeholder="Неизвестно" /></label>
         <label className="field-label">Дата закупки<input type="date" value={purchaseDate} onChange={(event) => setPurchaseDate(event.target.value)} /></label>
         <label className="field-label shopping-notes">Заметка<input maxLength={500} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Бренд, размер упаковки и т.п." /></label>
         <div className="shopping-photo-field">

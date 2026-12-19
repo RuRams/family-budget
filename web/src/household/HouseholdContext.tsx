@@ -1,7 +1,8 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { RecordModel } from 'pocketbase'
 import { pocketbase } from '../lib/pocketbase'
 import { useAuth } from '../auth/AuthContext'
+import { memberProfileChanges } from './memberProfile'
 
 export type HouseholdRecord = RecordModel & {
   name: string
@@ -50,6 +51,7 @@ export function HouseholdProvider({ children }: { children: ReactNode }) {
   const [invitations, setInvitations] = useState<HouseholdInvitation[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const warnedMissingAvatarField = useRef(false)
 
   const refresh = useCallback(async () => {
     if (!record?.id) {
@@ -112,12 +114,14 @@ export function HouseholdProvider({ children }: { children: ReactNode }) {
         .filter((member) => member.household === activeHousehold.id && member.status === 'active')
         .sort((first, second) => (first.joined_at ?? '').localeCompare(second.joined_at ?? ''))
       const ownMember = activeMembers.find((member) => member.user === record.id)
-      if (ownMember && (ownMember.display_name !== (record.display_name ?? '') || ownMember.avatar_filename !== (record.avatar ?? ''))) {
+      if (ownMember && ownMember.avatar_filename === undefined && !warnedMissingAvatarField.current) {
+        console.warn('Household member avatar field is missing; avatar synchronization is unavailable.')
+        warnedMissingAvatarField.current = true
+      }
+      const profileChanges = ownMember && memberProfileChanges(ownMember, record.display_name ?? '', record.avatar ?? '')
+      if (ownMember && profileChanges && Object.keys(profileChanges).length > 0) {
         try {
-          const updatedMember = await pocketbase.collection<HouseholdMember>('household_members').update(ownMember.id, {
-            display_name: record.display_name ?? '',
-            avatar_filename: record.avatar ?? '',
-          })
+          const updatedMember = await pocketbase.collection<HouseholdMember>('household_members').update(ownMember.id, profileChanges)
           activeMembers[activeMembers.indexOf(ownMember)] = updatedMember
         } catch { /* Profile fields still render locally if membership sync is unavailable. */ }
       }

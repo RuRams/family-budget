@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState, type TouchEvent as ReactTouchEvent } from 'react'
 import { Link, NavLink, Route, Routes, useNavigate } from 'react-router-dom'
 import {
-  ArrowDownLeft, ArrowRight, ArrowUpRight, Bell, ChevronDown, ChevronLeft,
+  ArrowDownLeft, ArrowRight, ArrowUpRight, Banknote, Bell, ChevronDown, ChevronLeft,
   CircleHelp, CreditCard, FileChartColumnIncreasing, Home, LayoutGrid, LogOut,
   ArrowRightLeft, Menu, MoreHorizontal, Plus, RefreshCw, Search, Settings, ShoppingBasket, SlidersHorizontal, Sparkles,
   Tags, Wallet, X, UsersRound, ChefHat,
@@ -22,8 +22,13 @@ import { TransactionPage } from './transactions/TransactionPage'
 import { ShoppingPage } from './shopping/ShoppingPage'
 import { RecipesPage } from './shopping/RecipesPage'
 import { ProductCategoriesPage } from './shopping/ProductCategoriesPage'
-import { CurrencyProvider, useDisplayCurrency } from './currency/CurrencyContext'
+import { CurrencyProvider, useDisplayCurrency, type SupportedCurrency } from './currency/CurrencyContext'
 import { WalletsPage } from './transactions/WalletsPage'
+import { excludeCurrencyExchanges, isCurrencyExchangeTransaction, pickDistinctCategoryColor } from './transactions/transactionUtils'
+import { MonthWheelPicker } from './components/MonthWheelPicker'
+import { CustomSelect } from './components/CustomSelect'
+import { CurrencyFlag } from './components/CurrencyFlag'
+import { GlobalSearchModal } from './components/GlobalSearchModal'
 import type { RecordModel } from 'pocketbase'
 
 type FamilyNotification = RecordModel & { household: string; actor_name?: string; event_type: 'expense' | 'income' | 'purchase' | 'other'; title: string; body?: string; link?: string; read_by?: string[] }
@@ -62,6 +67,19 @@ const categoryData = [
   { name: 'Прочее', value: 25, color: '#a68cf2' },
 ]
 
+function isCashWallet(name: string): boolean {
+  const lower = name.toLocaleLowerCase('ru-RU')
+  return lower.includes('нал') || lower.includes('cash') || lower.includes('кошел')
+}
+
+function timeOfDayGreeting(date = new Date()): string {
+  const hour = date.getHours()
+  if (hour >= 5 && hour < 12) return 'Доброе утро'
+  if (hour >= 12 && hour < 17) return 'Добрый день'
+  if (hour >= 17 && hour < 23) return 'Добрый вечер'
+  return 'Доброй ночи'
+}
+
 const demo = false
 
 function App() {
@@ -83,6 +101,8 @@ function App() {
 function DashboardShell() {
   const navigate = useNavigate()
   const [menuOpen, setMenuOpen] = useState(false)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const sidebarTouchStart = useRef<{ x: number; y: number } | null>(null)
   const [noticeOpen, setNoticeOpen] = useState(false)
   const [ratesOpen, setRatesOpen] = useState(false)
   const { record, logout } = useAuth()
@@ -95,9 +115,43 @@ function DashboardShell() {
   const otherMember = members.find((member) => member.user !== record?.id)
   const otherMemberAvatar = otherMember ? householdMemberAvatarUrl(otherMember, '64x64') : ''
   const accountRole = currentMembership?.role === 'owner' ? 'Владелец семьи' : household ? 'Участник семьи' : 'Аккаунт PocketBase'
+  function startSidebarTouch(event: ReactTouchEvent<HTMLElement>) {
+    const touch = event.touches[0]
+    sidebarTouchStart.current = event.touches.length === 1 && touch ? { x: touch.clientX, y: touch.clientY } : null
+  }
+  useEffect(() => {
+    const endSidebarTouch = (event: globalThis.TouchEvent) => {
+      const start = sidebarTouchStart.current
+      const touch = event.changedTouches[0]
+      sidebarTouchStart.current = null
+      if (!start || !touch) return
+      const deltaX = touch.clientX - start.x
+      const deltaY = touch.clientY - start.y
+      if (deltaX < -50 && Math.abs(deltaX) > Math.abs(deltaY)) setMenuOpen(false)
+    }
+    const cancelSidebarTouch = () => { sidebarTouchStart.current = null }
+    window.addEventListener('touchend', endSidebarTouch, { capture: true, passive: true })
+    window.addEventListener('touchcancel', cancelSidebarTouch, { capture: true, passive: true })
+    return () => {
+      window.removeEventListener('touchend', endSidebarTouch, true)
+      window.removeEventListener('touchcancel', cancelSidebarTouch, true)
+    }
+  }, [])
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLocaleLowerCase() === 'k') {
+        event.preventDefault()
+        setSearchOpen(true)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
   const [notifications, setNotifications] = useState<FamilyNotification[]>([])
   const [notificationsLoading, setNotificationsLoading] = useState(false)
   const [notificationsError, setNotificationsError] = useState('')
+  const [transactionCount, setTransactionCount] = useState<number | null>(null)
+  const [transactionCountError, setTransactionCountError] = useState(false)
 
   useEffect(() => {
     if (!household?.id || !record?.id) { setNotifications([]); return }
@@ -119,6 +173,44 @@ function DashboardShell() {
     return () => { active = false; if (unsubscribe) void unsubscribe() }
   }, [household?.id, record?.id])
 
+  useEffect(() => {
+    if (!household?.id) {
+      setTransactionCount(null)
+      setTransactionCountError(false)
+      return
+    }
+
+    let active = true
+    const filter = pocketbase.filter('household = {:household}', { household: household.id })
+    const refreshTransactionCount = async () => {
+      try {
+        const result = await pocketbase.collection('transactions').getList(1, 1, { filter })
+        if (active) {
+          setTransactionCount(result.totalItems)
+          setTransactionCountError(false)
+        }
+      } catch (reason) {
+        if (active) {
+          setTransactionCount(null)
+          setTransactionCountError(true)
+          console.warn('Transaction count could not be loaded.', reason)
+        }
+      }
+    }
+
+    setTransactionCount(null)
+    setTransactionCountError(false)
+    void refreshTransactionCount()
+    let unsubscribe: (() => void) | undefined
+    void pocketbase.collection('transactions').subscribe('*', (event) => {
+      if (event.record.household === household.id) void refreshTransactionCount()
+    }).then((stop) => { if (active) unsubscribe = stop; else void stop() }).catch((reason) => {
+      if (active) console.warn('Transaction count updates could not be subscribed to.', reason)
+    })
+
+    return () => { active = false; if (unsubscribe) void unsubscribe() }
+  }, [household?.id])
+
   const unreadNotifications = notifications.filter((notification) => !notification.read_by?.includes(record?.id || ''))
   async function openNotification(notification: FamilyNotification) {
     if (record && !notification.read_by?.includes(record.id)) {
@@ -133,8 +225,12 @@ function DashboardShell() {
   }
 
   return (
-    <div className="app-shell" data-build="20261218-5">
-      <aside className={`sidebar ${menuOpen ? 'sidebar-open' : ''}`}>
+    <div className="app-shell" data-build="20261220-1">
+      <aside
+        className={`sidebar ${menuOpen ? 'sidebar-open' : ''}`}
+        onTouchStart={startSidebarTouch}
+        onTouchCancel={() => { sidebarTouchStart.current = null }}
+      >
         <NavLink to="/" className="brand" onClick={() => setMenuOpen(false)}>
           <span className="brand-mark"><Home size={19} strokeWidth={2.4} /></span>
           <span>family<span className="brand-light">budget</span></span>
@@ -149,7 +245,7 @@ function DashboardShell() {
           {navigation.map(({ label, path, icon: Icon }) => (
             <NavLink key={path} to={path} end={path === '/'} onClick={() => setMenuOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
               <Icon size={19} strokeWidth={1.9} /><span>{label}</span>
-              {label === 'Операции' && <span className="nav-count">12</span>}
+              {label === 'Операции' && household && <span className="nav-count" title={transactionCountError ? 'Не удалось загрузить количество операций' : `${transactionCount ?? '…'} операций`} aria-label={transactionCountError ? 'Не удалось загрузить количество операций' : `Количество операций: ${transactionCount ?? 'загружается'}`}>{transactionCountError ? '!' : transactionCount ?? '…'}</span>}
             </NavLink>
           ))}
         </nav>
@@ -175,8 +271,8 @@ function DashboardShell() {
             <span className="breadcrumb-muted">Семья</span><ChevronLeft className="breadcrumb-chevron" size={14} /><strong>Финансы</strong>
           </div>
           <div className="topbar-actions">
-            <div className="rates-control"><label className="display-currency-control" title={rateError || `Курсы на ${ratesDate || 'загрузка'}`}><span>Валюта</span><select value={currency} onChange={(event) => setCurrency(event.target.value as 'USD' | 'EUR' | 'VND' | 'RUB')}><option value="USD">🇺🇸 USD $</option><option value="EUR">🇪🇺 EUR €</option><option value="VND">🇻🇳 VND ₫</option><option value="RUB">🇷🇺 RUB ₽</option></select><button type="button" onClick={() => void refreshRates()} aria-label="Обновить курсы" title={rateError || `Обновить курсы${ratesDate ? ` · дата: ${ratesDate}` : ''}`} disabled={ratesLoading}><RefreshCw size={14} className={ratesLoading ? 'spin' : ''} /></button><button type="button" onClick={() => setRatesOpen((value) => !value)} aria-label="Показать актуальные курсы" title="Показать курсы валют"><ArrowRightLeft size={14} /></button></label>{ratesOpen && <div className="rates-popover"><strong>Справочные курсы</strong><small>{ratesDate ? `Данные на ${ratesDate}` : 'Загружаем курсы…'}</small>{(['EUR', 'VND', 'RUB'] as const).map((code) => <div key={code}><span>1 USD =</span><b>{rates[code] ? `${new Intl.NumberFormat('ru-RU', { maximumFractionDigits: code === 'VND' ? 0 : 4 }).format(rates[code])} ${code}` : 'нет данных'}</b></div>)}<small>Официальные справочные значения, обновляются по мере публикации источниками.</small></div>}</div>
-            <button className="search-button" type="button"><Search size={17} /><span>Поиск</span><kbd>⌘ K</kbd></button>
+            <div className="rates-control"><div className="display-currency-control" title={rateError || `Курсы на ${ratesDate || 'загрузка'}`}><span>Валюта</span><CustomSelect className="compact currency-select" ariaLabel="Валюта отображения" value={currency} onChange={(value) => setCurrency(value as SupportedCurrency)} options={[{ value: 'USD', label: 'USD $', icon: <CurrencyFlag code="USD" /> }, { value: 'EUR', label: 'EUR €', icon: <CurrencyFlag code="EUR" /> }, { value: 'VND', label: 'VND ₫', icon: <CurrencyFlag code="VND" /> }, { value: 'RUB', label: 'RUB ₽', icon: <CurrencyFlag code="RUB" /> }]} /><button type="button" onClick={() => void refreshRates()} aria-label="Обновить курсы" title={rateError || `Обновить курсы${ratesDate ? ` · дата: ${ratesDate}` : ''}`} disabled={ratesLoading}><RefreshCw size={14} className={ratesLoading ? 'spin' : ''} /></button><button type="button" onClick={() => setRatesOpen((value) => !value)} aria-label="Показать актуальные курсы" title="Показать курсы валют"><ArrowRightLeft size={14} /></button></div>{ratesOpen && <div className="rates-popover"><strong>Справочные курсы</strong><small>{ratesDate ? `Данные на ${ratesDate}` : 'Загружаем курсы…'}</small>{(['EUR', 'VND', 'RUB'] as const).map((code) => <div key={code}><span>1 USD =</span><b>{rates[code] ? `${new Intl.NumberFormat('ru-RU', { maximumFractionDigits: code === 'VND' ? 0 : 4 }).format(rates[code])} ${code}` : 'нет данных'}</b></div>)}<small>Официальные справочные значения, обновляются по мере публикации источниками.</small></div>}</div>
+            <button className="search-button" type="button" onClick={() => setSearchOpen(true)} aria-label="Поиск"><Search size={17} /><span>Поиск</span></button>
             <div className="notification-center"><button className="icon-button notification-button" aria-label="Уведомления" type="button" onClick={() => setNoticeOpen((open) => !open)}><Bell size={19} />{unreadNotifications.length > 0 && <i />}</button>{noticeOpen && <section className="notification-popover"><div className="notification-popover-heading"><div><strong>Уведомления семьи</strong><small>{unreadNotifications.length ? `${unreadNotifications.length} непрочитанных` : 'Все прочитаны'}</small></div><button className="icon-button" type="button" aria-label="Закрыть уведомления" onClick={() => setNoticeOpen(false)}><X size={15} /></button></div>{notificationsError ? <p className="notification-empty">{notificationsError}</p> : notificationsLoading ? <p className="notification-empty">Загружаем…</p> : notifications.length === 0 ? <p className="notification-empty">Здесь появятся расходы, доходы и покупки участников.</p> : <div className="notification-list">{notifications.map((notification) => <button className={`notification-item ${!notification.read_by?.includes(record?.id || '') ? 'unread' : ''}`} key={notification.id} type="button" onClick={() => void openNotification(notification)}><span className={`notification-item-icon ${notification.event_type}`}>{notification.event_type === 'income' ? '↗' : notification.event_type === 'expense' ? '−' : '•'}</span><span className="notification-item-copy"><strong>{notification.title}</strong><small>{notification.actor_name ? `${notification.actor_name} · ` : ''}{notification.body}</small><time>{new Date(notification.created).toLocaleString('ru-RU')}</time></span></button>)}</div>}</section>}</div>
             <Link to="/profile" className="top-avatar" aria-label="Открыть личный кабинет">{avatarUrl ? <img src={avatarUrl} alt="" /> : initial}</Link>
           </div>
@@ -205,6 +301,7 @@ function DashboardShell() {
           <button className="mobile-nav-item" onClick={() => setMenuOpen(true)}><MoreHorizontal size={20} /><span>Ещё</span></button>
         </nav>
       </main>
+      <GlobalSearchModal open={searchOpen} onClose={() => setSearchOpen(false)} />
     </div>
   )
 }
@@ -238,10 +335,10 @@ function Dashboard() {
   const householdId = household?.id
   const { currency, format, convert } = useDisplayCurrency()
   const [dashboardWallets, setDashboardWallets] = useState<Array<{ id: string; name: string; currency: string; opening_balance: number; is_active: boolean }>>([])
-  const [dashboardTransactions, setDashboardTransactions] = useState<Array<{ id: string; title: string; amount: number; currency: string; type: string; occurred_at: string; wallet?: string; category?: string }>>([])
+  const [dashboardTransactions, setDashboardTransactions] = useState<Array<{ id: string; title: string; amount: number; currency: string; type: string; occurred_at: string; wallet?: string; category?: string; affects_balance?: boolean }>>([])
   const [dashboardCategories, setDashboardCategories] = useState<Array<{ id: string; name: string; color?: string; operation_type: string }>>([])
-  const [chartPeriod, setChartPeriod] = useState<'day' | 'week' | 'month' | 'year'>('month')
-  const [chartType, setChartType] = useState<'area' | 'bar' | 'line' | 'pie'>('area')
+  const [chartPeriod, setChartPeriod] = useState<'day' | 'week' | 'month' | 'year'>('week')
+  const [chartType, setChartType] = useState<'area' | 'bar' | 'line' | 'pie'>('bar')
   const [selectedMonth, setSelectedMonth] = useState(() => { const now = new Date(); return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}` })
   const [dashboardError, setDashboardError] = useState('')
   const displayName = record?.display_name?.trim() || record?.email || 'Пользователь'
@@ -274,12 +371,13 @@ function Dashboard() {
   const [selectedYearNumber, selectedMonthNumber] = selectedMonth.split('-').map(Number)
   const selectedMonthDate = new Date(selectedYearNumber, selectedMonthNumber - 1, 1)
   const selectedMonthLabel = new Intl.DateTimeFormat('ru-RU', { month: 'long', year: 'numeric' }).format(selectedMonthDate)
-  const monthTransactions = dashboardTransactions.filter((item) => {
+  const summaryTransactions = excludeCurrencyExchanges(dashboardTransactions, dashboardCategories)
+  const monthTransactions = summaryTransactions.filter((item) => {
     const date = new Date(item.occurred_at)
     return date.getMonth() === selectedMonthNumber - 1 && date.getFullYear() === selectedYearNumber
   })
   const previousMonthDate = new Date(selectedYearNumber, selectedMonthNumber - 2, 1)
-  const previousMonthTransactions = dashboardTransactions.filter((item) => {
+  const previousMonthTransactions = summaryTransactions.filter((item) => {
     const date = new Date(item.occurred_at)
     return date.getMonth() === previousMonthDate.getMonth() && date.getFullYear() === previousMonthDate.getFullYear()
   })
@@ -322,7 +420,7 @@ function Dashboard() {
       const label = chartPeriod === 'day' ? `${String(from.getHours()).padStart(2, '0')}:00` : chartPeriod === 'year' ? new Intl.DateTimeFormat('ru-RU', { month: 'short' }).format(from) : chartPeriod === 'week' ? new Intl.DateTimeFormat('ru-RU', { weekday: 'short' }).format(from) : String(from.getDate())
       return { from, to, name: label, value: 0 }
     })
-    for (const tx of dashboardTransactions) {
+    for (const tx of summaryTransactions) {
       if (tx.type !== 'expense') continue
       const date = new Date(tx.occurred_at)
       const bucket = buckets.find((item) => date >= item.from && date < item.to)
@@ -332,27 +430,36 @@ function Dashboard() {
   })()
   const selectedFrom = range[0]?.from
   const selectedTo = range.at(-1)?.to
-  const categoryTotals = dashboardCategories.filter((category) => category.operation_type === 'expense').map((category) => ({
+  const usedCategoryColors = new Set<string>()
+  const categoryTotals = dashboardCategories.filter((category) => category.operation_type === 'expense').map((category, index) => ({
     name: category.name,
-    value: dashboardTransactions.filter((tx) => { const date = new Date(tx.occurred_at); return tx.type === 'expense' && tx.category === category.id && (!selectedFrom || date >= selectedFrom) && (!selectedTo || date < selectedTo) }).reduce((sum, tx) => sum + (convert(tx.amount, tx.currency, currency) ?? 0), 0),
-    color: category.color || '#16875b',
-  })).filter((category) => category.value > 0)
+    value: summaryTransactions.filter((tx) => { const date = new Date(tx.occurred_at); return tx.type === 'expense' && tx.category === category.id && (!selectedFrom || date >= selectedFrom) && (!selectedTo || date < selectedTo) }).reduce((sum, tx) => sum + (convert(tx.amount, tx.currency, currency) ?? 0), 0),
+    color: pickDistinctCategoryColor(category.color, usedCategoryColors, index),
+  })).filter((category) => category.value > 0).sort((a, b) => b.value - a.value)
   const periodTotal = range.reduce((sum, item) => sum + item.value, 0)
   const chartPieData = demo ? categoryData : categoryTotals
   const chartData = demo ? spendData : range
   const totalBalance = dashboardWallets.filter((item) => item.is_active).reduce((total, wallet) => {
     const balance = dashboardTransactions.filter((item) => item.wallet === wallet.id).reduce((sum, item) => {
       const amount = convert(item.amount, item.currency, wallet.currency as 'USD' | 'EUR' | 'VND' | 'RUB') ?? 0
-      return sum + (item.type === 'income' || item.type === 'refund' ? amount : item.type === 'expense' ? -amount : 0)
+      return sum + ((item.type === 'income' && item.affects_balance !== false) || item.type === 'refund' ? amount : item.type === 'expense' && item.affects_balance !== false ? -amount : 0)
     }, Number(wallet.opening_balance || 0))
     return total + (convert(balance, wallet.currency as 'USD' | 'EUR' | 'VND' | 'RUB', currency) ?? 0)
   }, 0)
 
+  const chartPeriodLabel = chartPeriod === 'day'
+    ? 'За день'
+    : chartPeriod === 'week'
+      ? 'За неделю'
+      : chartPeriod === 'year'
+        ? `За ${selectedYearNumber} год`
+        : `За ${selectedMonthLabel}`
+
   return (
     <>
       <div className="page-heading">
-        <div><div className="eyebrow">{today.toLocaleUpperCase('ru-RU')}</div><h1>Добрый день, {greetingName} <span className="wave">✦</span></h1><p>Вот как обстоят дела с финансами вашей семьи.</p></div>
-        <div className="heading-actions"><label className="period-button dashboard-month-picker"><span className="period-dot" /><input type="month" aria-label="Выбрать месяц обзора" value={selectedMonth} onChange={(event) => event.target.value && setSelectedMonth(event.target.value)} /><ChevronDown size={16} /></label><NavLink className="primary-button" to="/transactions"><Plus size={18} />Добавить операцию</NavLink></div>
+        <div><div className="eyebrow">{today.charAt(0).toLocaleUpperCase('ru-RU') + today.slice(1)}</div><h1>{timeOfDayGreeting()}, {greetingName} <span className="wave">✦</span></h1></div>
+        <div className="heading-actions"><MonthWheelPicker value={selectedMonth} onChange={setSelectedMonth} /><NavLink className="primary-button" to="/transactions"><Plus size={18} />Добавить операцию</NavLink></div>
       </div>
       {dashboardError && <div className="form-message error-message" role="alert">{dashboardError}</div>}
       {!demo && (household ? <div className="connection-banner household-connected"><UsersRound size={18} /><span><strong>Семья «{household.name}» подключена.</strong> Обзор учитывает сохранённые операции и активные счета.</span><NavLink to="/wallets">Открыть счета <ArrowRight size={15} /></NavLink></div> : <div className="connection-banner"><CircleHelp size={18} /><span><strong>Семья ещё не создана.</strong> Создайте семейный бюджет, чтобы вести общий список покупок и счета.</span><NavLink to="/family">Создать семью <ArrowRight size={15} /></NavLink></div>)}
@@ -364,18 +471,18 @@ function Dashboard() {
           <div className="balance-bottom"><span><i className="mini-dot green" />{demo ? '2 кошелька' : `${dashboardWallets.filter((item) => item.is_active).length} счетов`}</span><span>{demo ? 'Обновлено только что' : 'По операциям'}</span></div>
           <div className="balance-art art-one" /><div className="balance-art art-two" />
         </NavLink>
-        <article className="summary-card metric-card">
+        <NavLink to="/transactions?type=income" className="summary-card metric-card metric-card-link" aria-label="Открыть доходные операции">
           <div className="metric-top"><span className="metric-icon income-icon"><ArrowDownLeft size={17} /></span><span className={`metric-change ${comparisonTone(incomeChange)}`} title={comparisonTitle(incomeChange)}>{comparisonLabel(incomeChange)}</span></div>
           <div className="card-label">Доходы <span className="period-label">за месяц</span></div>
           <div className="metric-amount income-text">{demo ? '40 000 000' : new Intl.NumberFormat('ru-RU', { maximumFractionDigits: currency === 'VND' ? 0 : 2 }).format(incomeTotal)} <span>{demo ? '₫' : currency}</span></div>
           <div className="metric-foot"><span className="metric-bar"><i style={{ width: demo ? '72%' : `${metricMax ? Math.round(incomeTotal / metricMax * 100) : 0}%` }} /></span><span>{demo ? '4 операции' : `${monthTransactions.filter((item) => item.type === 'income' || item.type === 'refund').length} операций`}</span></div>
-        </article>
-        <article className="summary-card metric-card">
+        </NavLink>
+        <NavLink to="/transactions?type=expense" className="summary-card metric-card metric-card-link" aria-label="Открыть расходные операции">
           <div className="metric-top"><span className="metric-icon expense-icon"><ArrowUpRight size={17} /></span><span className={`metric-change ${comparisonTone(expenseChange, true)}`} title={comparisonTitle(expenseChange)}>{comparisonLabel(expenseChange)}</span></div>
           <div className="card-label">Расходы <span className="period-label">за месяц</span></div>
           <div className="metric-amount expense-text">{demo ? '23 840 000' : new Intl.NumberFormat('ru-RU', { maximumFractionDigits: currency === 'VND' ? 0 : 2 }).format(expenseTotal)} <span>{demo ? '₫' : currency}</span></div>
           <div className="metric-foot"><span className="metric-bar expense-bar"><i style={{ width: demo ? '52%' : `${metricMax ? Math.round(expenseTotal / metricMax * 100) : 0}%` }} /></span><span>{demo ? '28 операций' : `${monthTransactions.filter((item) => item.type === 'expense').length} операций`}</span></div>
-        </article>
+        </NavLink>
         <article className="summary-card metric-card net-card">
           <div className="metric-top"><span className="metric-icon net-icon"><Wallet size={17} /></span><span className={`metric-change ${netTotal < 0 ? 'negative' : 'positive'}`}>{netTotal < 0 ? 'В минусе' : 'В плюсе'}</span></div>
           <div className="card-label">Итог за месяц</div>
@@ -386,23 +493,25 @@ function Dashboard() {
 
       <section className="dashboard-grid">
         <article className="panel chart-panel">
-          <div className="panel-heading"><div><h2>Динамика расходов</h2><p>Всего: {format(periodTotal, currency)} · {dashboardTransactions.filter((tx) => tx.type === 'expense').length} операций</p></div><div className="chart-controls"><select className="select-button" aria-label="Период графика расходов" value={chartPeriod} onChange={(event) => setChartPeriod(event.target.value as typeof chartPeriod)}><option value="day">День</option><option value="week">Неделя</option><option value="month">Месяц</option><option value="year">Год</option></select><select className="select-button" aria-label="Вид графика расходов" value={chartType} onChange={(event) => setChartType(event.target.value as typeof chartType)}><option value="area">Область</option><option value="line">Линия</option><option value="bar">Столбцы</option><option value="pie">Круговая</option></select></div></div>
-          <div className="chart-wrap"><div className="chart-total"><strong>{demo ? "23 840 000 ₫" : format(periodTotal, currency)}</strong></div><SpendChart type={chartType} data={chartData} pieData={chartPieData} currency={currency} isDemo={demo} /></div>
+          <div className="panel-heading"><div><h2>Динамика расходов</h2><p>Всего: {format(periodTotal, currency)} · {summaryTransactions.filter((tx) => tx.type === 'expense').length} операций</p></div><div className="chart-controls"><CustomSelect className="compact" ariaLabel="Период графика расходов" value={chartPeriod} onChange={(value) => setChartPeriod(value as typeof chartPeriod)} options={[{ value: 'day', label: 'День' }, { value: 'week', label: 'Неделя' }, { value: 'month', label: 'Месяц' }, { value: 'year', label: 'Год' }]} /><CustomSelect className="compact" ariaLabel="Вид графика расходов" value={chartType} onChange={(value) => setChartType(value as typeof chartType)} options={[{ value: 'area', label: 'Область' }, { value: 'line', label: 'Линия' }, { value: 'bar', label: 'Столбцы' }, { value: 'pie', label: 'Круговая' }]} /></div></div>
+          {chartType === 'pie'
+            ? (chartPieData.length === 0 ? <ChartEmpty /> : <CategoryDonut items={chartPieData} currency={currency} format={format} isDemo={demo} />)
+            : <div className="chart-wrap"><div className="chart-total"><strong>{demo ? "23 840 000 ₫" : format(periodTotal, currency)}</strong></div><SpendChart type={chartType} data={chartData} pieData={chartPieData} currency={currency} isDemo={demo} /></div>}
         </article>
         <article className="panel category-panel">
-          <div className="panel-heading"><div><h2>Расходы по категориям</h2><p>За {selectedMonthLabel}</p></div><button className="icon-button subtle" aria-label="Настроить категории"><MoreHorizontal size={20} /></button></div>
-          {demo ? <><div className="donut-wrap"><ResponsiveContainer width="100%" height="100%"><PieChart><Pie data={categoryData} dataKey="value" nameKey="name" innerRadius={63} outerRadius={83} paddingAngle={3} stroke="none">{categoryData.map((item) => <Cell key={item.name} fill={item.color} />)}</Pie><Tooltip formatter={(value) => [`${value}%`, 'Доля расходов']} /></PieChart></ResponsiveContainer><div className="donut-center"><strong>23,8</strong><span>млн ₫</span></div></div><div className="category-legend">{categoryData.map((item) => <div className="legend-row" key={item.name}><i style={{ background: item.color }} /><span>{item.name}</span><strong>{item.value}%</strong></div>)}</div></> : categoryTotals.length === 0 ? <ChartEmpty /> : <><div className="donut-wrap"><ResponsiveContainer width="100%" height="100%"><PieChart><Pie data={categoryTotals} dataKey="value" nameKey="name" innerRadius={63} outerRadius={83} paddingAngle={3} stroke="none">{categoryTotals.map((item) => <Cell key={item.name} fill={item.color} />)}</Pie><Tooltip formatter={(value) => [format(Number(value), currency), 'Расходы']} /></PieChart></ResponsiveContainer><div className="donut-center"><strong>{new Intl.NumberFormat('ru-RU', { notation: 'compact', maximumFractionDigits: 1 }).format(categoryTotals.reduce((sum, item) => sum + item.value, 0))}</strong><span>{currency}</span></div></div><div className="category-legend">{categoryTotals.map((item) => <div className="legend-row" key={item.name}><i style={{ background: item.color }} /><span>{item.name}</span><strong>{format(item.value, currency)}</strong></div>)}</div></>}
+          <div className="panel-heading"><div><h2>Расходы по категориям</h2><p>{chartPeriodLabel}</p></div><button className="icon-button subtle" aria-label="Настроить категории"><MoreHorizontal size={20} /></button></div>
+          {chartPieData.length === 0 ? <ChartEmpty /> : <CategoryDonut items={chartPieData} currency={currency} format={format} isDemo={demo} />}
         </article>
       </section>
 
       <section className="lower-grid">
         <article className="panel transactions-panel">
           <div className="panel-heading"><div><h2>Последние операции</h2><p>Недавние движения по семейным кошелькам</p></div><NavLink to="/transactions" className="text-link">Все операции <ArrowRight size={15} /></NavLink></div>
-          {demo ? <div className="transaction-list">{sampleTransactions.slice(0, 3).map((item) => <TransactionRow key={item.title} item={item} />)}</div> : dashboardTransactions.length === 0 ? <EmptyList title="Пока нет операций" text="Добавьте первую операцию — и она появится здесь." /> : <div className="transaction-list">{dashboardTransactions.slice(0, 4).map((item) => <article className="dashboard-transaction-row" key={item.id}><span className={`transaction-icon ${item.type === 'income' ? 'tone-green' : 'tone-orange'}`}>{item.type === 'income' ? '↗' : '−'}</span><span className="transaction-copy"><strong>{item.title}</strong><small>{new Date(item.occurred_at).toLocaleDateString('ru-RU')}</small></span><b className={`transaction-amount ${item.type === 'income' ? 'income-text' : ''}`}>{item.type === 'income' ? '+' : '−'}{format(item.amount, item.currency)}</b></article>)}</div>}
+          {demo ? <div className="transaction-list">{sampleTransactions.slice(0, 3).map((item) => <TransactionRow key={item.title} item={item} />)}</div> : dashboardTransactions.length === 0 ? <EmptyList title="Пока нет операций" text="Добавьте первую операцию — и она появится здесь." /> : <div className="transaction-list">{dashboardTransactions.slice(0, 4).map((item) => { const isIncome = item.type === 'income' || item.type === 'refund'; const walletName = dashboardWallets.find((w) => w.id === item.wallet)?.name || ''; const isCash = isCashWallet(walletName); return <article className="dashboard-transaction-row" key={item.id}><span className={`transaction-icon ${isIncome ? 'tone-green' : 'tone-orange'}`}>{isCash ? <Banknote size={17} /> : <CreditCard size={17} />}</span><span className="transaction-copy"><strong>{item.title}</strong><small>{new Date(item.occurred_at).toLocaleDateString('ru-RU')}</small></span><b className={`transaction-amount ${isIncome ? 'income-text' : 'expense-text'}`}>{isIncome ? '+' : '−'}{format(item.amount, item.currency, isCurrencyExchangeTransaction(item, dashboardCategories) ? item.currency as SupportedCurrency : undefined)}</b></article> })}</div>}
         </article>
         <article className="panel wallets-panel">
           <div className="panel-heading"><div><h2>Ваши кошельки</h2><p>Баланс по счетам</p></div><NavLink to="/wallets" className="text-link">Все <ArrowRight size={15} /></NavLink></div>
-          {demo ? <div className="wallet-list"><div className="wallet-row"><span className="wallet-icon wallet-green"><Wallet size={18} /></span><span className="wallet-details"><strong>Наличные</strong><small>Основной кошелёк · VND</small></span><b>8 450 000 ₫</b></div><div className="wallet-row"><span className="wallet-icon wallet-blue"><CreditCard size={18} /></span><span className="wallet-details"><strong>Банковская карта</strong><small>Общий счёт · VND</small></span><b>7 710 000 ₫</b></div><button className="add-wallet" type="button"><Plus size={16} />Добавить кошелёк</button></div> : dashboardWallets.filter((item) => item.is_active).length === 0 ? <EmptyList title="Нет счетов" text="Добавьте счёт, чтобы видеть его остаток здесь." /> : <div className="wallet-list">{dashboardWallets.filter((item) => item.is_active).slice(0, 4).map((wallet) => { const balance = dashboardTransactions.filter((item) => item.wallet === wallet.id).reduce((sum, item) => { const value = convert(item.amount, item.currency, wallet.currency as 'USD' | 'EUR' | 'VND' | 'RUB') ?? 0; return sum + (item.type === 'income' || item.type === 'refund' ? value : item.type === 'expense' ? -value : 0) }, Number(wallet.opening_balance || 0)); return <div className="wallet-row" key={wallet.id}><span className="wallet-icon wallet-green"><Wallet size={18} /></span><span className="wallet-details"><strong>{wallet.name}</strong><small>Счёт · {wallet.currency}</small></span><b>{format(balance, wallet.currency)}</b></div>})}<NavLink to="/wallets" className="add-wallet"><Plus size={16} />Управление счетами</NavLink></div>}
+          {demo ? <div className="wallet-list"><div className="wallet-row"><span className="wallet-icon wallet-green"><Banknote size={18} /></span><span className="wallet-details"><strong>Наличные</strong><small className="wallet-currency-meta">Основной кошелёк · VND<CurrencyFlag code="VND" /></small></span><b>8 450 000 ₫</b></div><div className="wallet-row"><span className="wallet-icon wallet-blue"><CreditCard size={18} /></span><span className="wallet-details"><strong>Банковская карта</strong><small className="wallet-currency-meta">Общий счёт · VND<CurrencyFlag code="VND" /></small></span><b>7 710 000 ₫</b></div><button className="add-wallet" type="button"><Plus size={16} />Добавить кошелёк</button></div> : dashboardWallets.filter((item) => item.is_active).length === 0 ? <EmptyList title="Нет счетов" text="Добавьте счёт, чтобы видеть его остаток здесь." /> : <div className="wallet-list">{dashboardWallets.filter((item) => item.is_active).slice(0, 4).map((wallet) => { const isCash = isCashWallet(wallet.name); const balance = dashboardTransactions.filter((item) => item.wallet === wallet.id).reduce((sum, item) => { const value = convert(item.amount, item.currency, wallet.currency as 'USD' | 'EUR' | 'VND' | 'RUB') ?? 0; return sum + ((item.type === 'income' && item.affects_balance !== false) || item.type === 'refund' ? value : item.type === 'expense' && item.affects_balance !== false ? -value : 0) }, Number(wallet.opening_balance || 0)); return <div className="wallet-row" key={wallet.id}><span className={`wallet-icon ${isCash ? 'wallet-green' : 'wallet-blue'}`}>{isCash ? <Banknote size={18} /> : <CreditCard size={18} />}</span><span className="wallet-details"><strong>{wallet.name}</strong><small className="wallet-currency-meta">Счёт · {wallet.currency}<CurrencyFlag code={wallet.currency as SupportedCurrency} /></small></span><b>{format(balance, wallet.currency)}</b></div>})}<NavLink to="/wallets" className="add-wallet"><Plus size={16} />Управление счетами</NavLink></div>}
         </article>
       </section>
       {demo && <div className="demo-note"><span className="demo-badge">ДЕМО</span> Пример интерфейса. Эти цифры не сохранены в PocketBase.</div>}
@@ -414,16 +523,88 @@ function TransactionRow({ item }: { item: (typeof sampleTransactions)[number] })
   return <div className="transaction-row"><span className={`transaction-icon tone-${item.tone}`}>{item.icon}</span><span className="transaction-copy"><strong>{item.title}</strong><small>{item.meta}</small></span><span className={`transaction-amount ${item.type === 'income' ? 'income-text' : ''}`}>{item.amount}</span></div>
 }
 
+function CategoryDonut({
+  items,
+  currency,
+  format,
+  isDemo,
+}: {
+  items: Array<{ name: string; value: number; color: string }>
+  currency: SupportedCurrency
+  format: (value: number, currency: SupportedCurrency) => string
+  isDemo: boolean
+}) {
+  const total = items.reduce((sum, item) => sum + item.value, 0)
+  return (
+    <>
+      <div className="donut-wrap">
+        <ResponsiveContainer width="100%" height="100%">
+          <PieChart>
+            <Pie data={items} dataKey="value" nameKey="name" innerRadius={63} outerRadius={83} paddingAngle={3} stroke="#111111" strokeWidth={1.2}>
+              {items.map((item) => <Cell key={item.name} fill={item.color} />)}
+            </Pie>
+            <Tooltip
+              wrapperStyle={{ zIndex: 20, pointerEvents: 'none' }}
+              position={{ x: -24, y: -10 }}
+              content={({ active, payload }) => {
+                if (!active || !payload?.length) return null
+                const entry = payload[0]
+                const item = entry.payload as { name: string; value: number; color: string }
+                return (
+                  <div className="chart-tooltip-pill">
+                    <span className="chart-tooltip-dot" style={{ background: item.color }} />
+                    <div className="chart-tooltip-copy">
+                      <span>{item.name}</span>
+                      <strong>{isDemo ? `${item.value}%` : format(Number(item.value), currency)}</strong>
+                    </div>
+                  </div>
+                )
+              }}
+            />
+          </PieChart>
+        </ResponsiveContainer>
+        <div className="donut-center">
+          <strong>{isDemo ? '23,8' : new Intl.NumberFormat('ru-RU', { notation: 'compact', maximumFractionDigits: 1 }).format(total)}</strong>
+          <span>{isDemo ? 'млн ₫' : currency}</span>
+        </div>
+      </div>
+      <div className="category-legend">
+        {items.map((item) => (
+          <div className="legend-row" key={item.name}>
+            <i style={{ background: item.color }} />
+            <span>{item.name}</span>
+            <strong>{isDemo ? `${item.value}%` : format(item.value, currency)}</strong>
+          </div>
+        ))}
+      </div>
+    </>
+  )
+}
+
 function ChartEmpty() {
   return <div className="chart-empty"><div className="empty-chart-icon"><FileChartColumnIncreasing size={22} /></div><strong>График появится здесь</strong><span>Данные отобразятся, когда появятся операции.</span></div>
 }
 
 function SpendChart({ type, data, pieData, currency, isDemo }: { type: 'area' | 'bar' | 'line' | 'pie'; data: Array<{ name: string; value: number }>; pieData: Array<{ name: string; value: number; color?: string }>; currency: string; isDemo: boolean }) {
-  const colors = ['#16875b', '#efaa4b', '#7295e8', '#55b8c4', '#a48ae5', '#df7569']
+  const colors = ['#0088ff', '#00c709', '#ff8d28', '#cb30e0', '#ff383c', '#14b8a6']
   const formatAxis = (value: number) => isDemo ? `${value}м` : new Intl.NumberFormat('ru-RU', { notation: 'compact', maximumFractionDigits: 1 }).format(value)
-  const tooltip = (value: unknown) => [isDemo ? `${String(value)} млн ₫` : new Intl.NumberFormat('ru-RU', { maximumFractionDigits: currency === 'VND' ? 0 : 2 }).format(Number(value)) + ` ${currency}`, 'Расходы']
-  const cartesian = <><CartesianGrid vertical={false} stroke="#edf0f3" strokeDasharray="4 5" /><XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#98a0ad', fontSize: 11 }} dy={9} /><YAxis axisLine={false} tickLine={false} tickFormatter={formatAxis} /><Tooltip formatter={tooltip} contentStyle={{ border: '1px solid #e8ecf0', borderRadius: 12, boxShadow: '0 8px 20px #17203312' }} /></>
-  return <ResponsiveContainer width="100%" height="100%">{type === 'pie' ? <PieChart><Pie data={pieData} dataKey="value" nameKey="name" innerRadius={48} outerRadius={79} paddingAngle={2} stroke="none">{pieData.map((item, index) => <Cell key={item.name} fill={item.color || colors[index % colors.length]} />)}</Pie><Tooltip formatter={(value, name) => [isDemo ? `${value}%` : `${new Intl.NumberFormat('ru-RU', { maximumFractionDigits: currency === 'VND' ? 0 : 2 }).format(Number(value))} ${currency}`, name]} /></PieChart> : type === 'bar' ? <BarChart data={data} margin={{ top: 15, right: 8, left: -14, bottom: 0 }}>{cartesian}<Bar dataKey="value" fill="#16875b" radius={[5, 5, 0, 0]} maxBarSize={32} /></BarChart> : type === 'line' ? <LineChart data={data} margin={{ top: 15, right: 8, left: -14, bottom: 0 }}>{cartesian}<Line type="monotone" dataKey="value" stroke="#16875b" strokeWidth={2.5} dot={{ r: 3 }} activeDot={{ r: 5 }} /></LineChart> : <AreaChart data={data} margin={{ top: 15, right: 8, left: -14, bottom: 0 }}>{cartesian}<defs><linearGradient id="liveSpendFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#18895d" stopOpacity={0.16} /><stop offset="95%" stopColor="#18895d" stopOpacity={0} /></linearGradient></defs><Area type="monotone" dataKey="value" stroke="#16875b" strokeWidth={2.5} fill="url(#liveSpendFill)" activeDot={{ r: 5, fill: '#16875b', stroke: '#fff', strokeWidth: 3 }} /></AreaChart>}</ResponsiveContainer>
+  const tooltipProps = {
+    wrapperStyle: { zIndex: 20, pointerEvents: 'none' as const },
+    content: ({ active, payload, label }: { active?: boolean; payload?: ReadonlyArray<{ value?: unknown }>; label?: unknown }) => {
+      if (!active || !payload?.length) return null
+      const val = payload[0]?.value
+      return (
+        <div className="chart-tooltip-pill">
+          <div className="chart-tooltip-copy">
+            {label ? <span>{String(label)}</span> : null}
+            <strong>{isDemo ? `${String(val)} млн ₫` : `${new Intl.NumberFormat('ru-RU', { maximumFractionDigits: currency === 'VND' ? 0 : 2 }).format(Number(val))} ${currency}`}</strong>
+          </div>
+        </div>
+      )
+    },
+  }
+  const cartesian = <><CartesianGrid vertical={false} stroke="#edf0f3" strokeDasharray="4 5" /><XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#98a0ad', fontSize: 11 }} dy={9} /><YAxis axisLine={false} tickLine={false} tickFormatter={formatAxis} /><Tooltip {...tooltipProps} /></>
+  return <ResponsiveContainer width="100%" height="100%">{type === 'pie' ? <PieChart><Pie data={pieData} dataKey="value" nameKey="name" innerRadius={48} outerRadius={79} paddingAngle={2} stroke="#111111" strokeWidth={1.2}>{pieData.map((item, index) => <Cell key={item.name} fill={item.color || colors[index % colors.length]} />)}</Pie><Tooltip formatter={(value, name) => [isDemo ? `${value}%` : `${new Intl.NumberFormat('ru-RU', { maximumFractionDigits: currency === 'VND' ? 0 : 2 }).format(Number(value))} ${currency}`, name]} /></PieChart> : type === 'bar' ? <BarChart data={data} margin={{ top: 15, right: 8, left: -14, bottom: 0 }}>{cartesian}<defs><linearGradient id="liveBarFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#1fa671" stopOpacity={0.95} /><stop offset="100%" stopColor="#116946" stopOpacity={0.85} /></linearGradient></defs><Bar dataKey="value" fill="url(#liveBarFill)" stroke="#111111" strokeWidth={1.2} radius={[5, 5, 0, 0]} maxBarSize={32} background={{ fill: 'rgba(0, 0, 0, 0.16)', radius: 5 }} /></BarChart> : type === 'line' ? <LineChart data={data} margin={{ top: 15, right: 8, left: -14, bottom: 0 }}>{cartesian}<Line type="monotone" dataKey="value" stroke="#16875b" strokeWidth={2.5} dot={{ r: 3 }} activeDot={{ r: 5 }} /></LineChart> : <AreaChart data={data} margin={{ top: 15, right: 8, left: -14, bottom: 0 }}>{cartesian}<defs><linearGradient id="liveSpendFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#18895d" stopOpacity={0.16} /><stop offset="95%" stopColor="#18895d" stopOpacity={0} /></linearGradient></defs><Area type="monotone" dataKey="value" stroke="#16875b" strokeWidth={2.5} fill="url(#liveSpendFill)" activeDot={{ r: 5, fill: '#16875b', stroke: '#fff', strokeWidth: 3 }} /></AreaChart>}</ResponsiveContainer>
 }
 
 function EmptyList({ title, text }: { title: string; text: string }) {

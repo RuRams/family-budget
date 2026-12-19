@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 
 export const themes = [
+  { id: 'sunset', name: 'Закат', description: 'Тёмная с тёплым кораллом', color: '#ff8d28', surface: '#343638', mode: 'dark' },
   { id: 'light', name: 'Светлая', description: 'Чистая и спокойная', color: '#16865a', surface: '#f3f6f5' },
   { id: 'dark', name: 'Тёмная', description: 'Сбалансированная тёмная', color: '#5bc992', surface: '#16202d', mode: 'dark' },
   { id: 'midnight', name: 'Полночь', description: 'Глубокий синий фон', color: '#72a9ff', surface: '#101a2b', mode: 'dark' },
@@ -16,7 +17,7 @@ export const themes = [
 ] as const
 
 export type ThemeId = (typeof themes)[number]['id']
-const accentColors = ['#16865a', '#187c9a', '#8064bb', '#d66b5d', '#c58b2e', '#527850', '#b85f7c', '#328873', '#465eaa', '#25384a']
+const accentColors = ['#16865a', '#187c9a', '#8064bb', '#d66b5d', '#c58b2e', '#527850', '#b85f7c', '#328873', '#ff8d28', '#0088ff']
 const THEME_KEY = 'family-budget.theme'
 const ACCENT_KEY = 'family-budget.accent'
 const UI_SCALE_KEY = 'family-budget.ui-scale'
@@ -47,7 +48,7 @@ const ThemeContext = createContext<ThemeContextValue | null>(null)
 
 function readTheme(): ThemeId {
   const value = localStorage.getItem(THEME_KEY)
-  return themes.some((theme) => theme.id === value) ? value as ThemeId : 'light'
+  return themes.some((theme) => theme.id === value) ? value as ThemeId : 'sunset'
 }
 
 function readUiScale(): UiScaleId {

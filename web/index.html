@@ -6,10 +6,19 @@
     <meta name="theme-color" content="#101b2d" />
     <meta name="description" content="Family Budget — общий бюджет семьи" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Caveat:wght@400;600;700&display=swap" />
     <title>Family Budget</title>
   </head>
   <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+    <div id="root">
+      <main id="startup-fallback" role="status" style="min-height:100vh;display:grid;align-content:center;justify-items:center;gap:12px;padding:24px;text-align:center;font-family:system-ui,sans-serif;color:#253246">
+        <strong style="font-size:22px">Family Budget</strong>
+        <p id="startup-message" style="margin:0">Загружаем приложение…</p>
+        <p style="margin:0">Если экран не изменится, <a href="/" style="color:#13865b">перезагрузите страницу</a>.</p>
+      </main>
+    </div>
+    <script type="module" src="/src/main.tsx" onerror="document.getElementById('startup-message').textContent='Не удалось загрузить JS приложения. Проверьте подключение и перезагрузите страницу.'"></script>
   </body>
 </html>
