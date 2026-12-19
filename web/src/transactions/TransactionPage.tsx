@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { CalendarClock, LoaderCircle, Pencil, Plus, RefreshCw, Wallet } from 'lucide-react'
+import { CalendarClock, ChevronDown, LoaderCircle, Pencil, Plus, RefreshCw, Wallet } from 'lucide-react'
 import type { RecordModel } from 'pocketbase'
 import { pocketbase } from '../lib/pocketbase'
 import { useAuth } from '../auth/AuthContext'
@@ -57,6 +57,7 @@ export function TransactionPage() {
   const [affectsBalance, setAffectsBalance] = useState(true)
   const [groupMode, setGroupMode] = useState<TransactionGroupMode>('day')
   const [formOpen, setFormOpen] = useState(false)
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set())
   const selectedCurrency = transactionCurrency || wallets.find((item) => item.id === wallet)?.currency || (household?.base_currency as SupportedCurrency | undefined) || 'VND'
   const typeFilter = transactionTypeFilter(searchParams.get('type'))
   const visibleTransactions = transactions.filter((item) => matchesTransactionType(item.type, typeFilter)).slice(0, 100)
@@ -66,6 +67,7 @@ export function TransactionPage() {
     const next = new URLSearchParams(searchParams)
     if (filter === 'all') next.delete('type')
     else next.set('type', filter)
+    setExpandedGroups(new Set())
     setSearchParams(next)
   }
 
@@ -195,7 +197,7 @@ export function TransactionPage() {
 
   return <div className="section-page transaction-page">
     <div className="page-heading">
-      <div><div className="eyebrow">УЧЁТ СЕМЕЙНЫХ ФИНАНСОВ</div><h1>Операции</h1><p>Добавляйте расходы и доходы за любую дату, включая прошлые.</p></div>
+      <div><h1>Операции</h1></div>
       <div className="transaction-heading-actions">
         <button className="icon-button" type="button" aria-label="Обновить" onClick={() => void refresh()}><RefreshCw size={17} /></button>
         <button className="primary-button transaction-add-button" type="button" onClick={openNewTransaction} disabled={wallets.length === 0}><Plus size={16} />Добавить операцию</button>
@@ -205,36 +207,54 @@ export function TransactionPage() {
     {wallets.length === 0 && <section className="panel wallet-create-card"><div className="panel-heading"><div><h2><Wallet size={17} /> Создайте первый счёт</h2><p>Выберите валюту счёта в разделе «Кошельки».</p></div><a className="primary-button" href="/wallets"><Plus size={16} />Добавить счёт</a></div></section>}
     <section className="panel transaction-history">
       <div className="panel-heading transaction-history-heading">
-        <div><h2>История операций</h2><p>{visibleTransactions.length} записей · последние 100 · суммы в {currency}, обмен — в валюте операции</p></div>
+        <div className="transaction-history-title"><h2>История операций</h2><span>{visibleTransactions.length}</span></div>
         <div className="transaction-history-controls">
           <div className="shopping-filter transaction-history-filter" role="group" aria-label="Фильтр операций">
             {([['all', 'Все'], ['expense', 'Расходы'], ['income', 'Доходы']] as const).map(([key, label]) => <button key={key} type="button" className={typeFilter === key ? 'active' : ''} aria-pressed={typeFilter === key} onClick={() => setTypeFilter(key)}>{label}</button>)}
           </div>
           <div className="shopping-filter transaction-group-filter" role="group" aria-label="Разбивка истории операций">
-            <button type="button" className={groupMode === 'day' ? 'active' : ''} aria-pressed={groupMode === 'day'} onClick={() => setGroupMode('day')}>По дням</button>
-            <button type="button" className={groupMode === 'month' ? 'active' : ''} aria-pressed={groupMode === 'month'} onClick={() => setGroupMode('month')}>По месяцам</button>
+            <button type="button" className={groupMode === 'day' ? 'active' : ''} aria-pressed={groupMode === 'day'} onClick={() => { setExpandedGroups(new Set()); setGroupMode('day') }}>По дням</button>
+            <button type="button" className={groupMode === 'month' ? 'active' : ''} aria-pressed={groupMode === 'month'} onClick={() => { setExpandedGroups(new Set()); setGroupMode('month') }}>По месяцам</button>
           </div>
         </div>
       </div>
       {loading ? <div className="household-loading"><LoaderCircle size={20} className="spin" />Загружаем…</div> : visibleTransactions.length === 0 ? <div className="empty-list"><strong>{transactions.length === 0 ? 'Операций пока нет' : 'Нет операций этого типа'}</strong><span>{transactions.length === 0 ? 'Добавьте первую операцию в форме ниже.' : 'Выберите другой фильтр или добавьте операцию.'}</span></div> :
         <div className="transaction-table">
-          {groupedTransactions.map(([groupKey, items]) => <section className="transaction-group" key={groupKey}>
-            <div className="transaction-group-heading">
+          {groupedTransactions.map(([groupKey, items]) => {
+            const expanded = expandedGroups.has(groupKey)
+            return <section className={`transaction-group ${expanded ? 'expanded' : 'collapsed'}`} key={groupKey}>
+            <button
+              type="button"
+              className="transaction-group-heading"
+              aria-expanded={expanded}
+              onClick={() => setExpandedGroups((current) => {
+                const next = new Set(current)
+                if (next.has(groupKey)) next.delete(groupKey)
+                else next.add(groupKey)
+                return next
+              })}
+            >
               <strong>{formatTransactionGroup(groupKey, groupMode)}</strong>
-              <span>{groupMode === 'day'
-                ? `${format(items.reduce((sum, item) => {
+              <span className="transaction-group-summary">
+                <small className="transaction-group-count">{items.length} {items.length === 1 ? 'операция' : items.length < 5 ? 'операции' : 'операций'}</small>
+                {(() => {
+                  const net = items.reduce((sum, item) => {
                     const converted = convert(item.amount, item.currency, currency) ?? 0
                     return sum + (item.type === 'income' || item.type === 'refund' ? converted : item.type === 'expense' ? -converted : 0)
-                  }, 0), currency)} · `
-                : ''}{items.length} {items.length === 1 ? 'операция' : items.length < 5 ? 'операции' : 'операций'}</span>
-            </div>
-            {items.map((item) => <article className="transaction-history-row" key={item.id}>
+                  }, 0)
+                  return <b className={net < 0 ? 'expense-text' : net > 0 ? 'income-text' : ''}>{net < 0 ? '−' : net > 0 ? '+' : ''}{format(Math.abs(net), currency)}</b>
+                })()}
+                <ChevronDown className="transaction-group-chevron" size={16} />
+              </span>
+            </button>
+            {expanded && items.map((item) => <article className="transaction-history-row" key={item.id}>
               <div className={`transaction-icon ${item.type === 'income' ? 'tone-green' : 'tone-orange'}`}>{item.type === 'income' ? '↗' : '−'}</div>
               <div className="transaction-copy"><strong>{item.title}{item.updated > item.created && <span className="edited-tag">Изменено</span>}{item.affects_balance === false && <span className="no-balance-tag">{item.type === 'income' ? 'Не суммируется' : 'Без списания'}</span>}</strong><small>{new Date(item.occurred_at).toLocaleString('ru-RU')} · {wallets.find((w) => w.id === item.wallet)?.name || 'Кошелёк'}{item.description ? ` · ${item.description}` : ''}</small></div>
               <b className={`transaction-amount ${item.type === 'income' || item.type === 'refund' ? 'income-text' : item.type === 'expense' ? 'expense-text' : ''}`}>{item.type === 'income' || item.type === 'refund' ? '+' : '−'}{format(item.amount, item.currency, isCurrencyExchangeTransaction(item, categories) ? item.currency as SupportedCurrency : undefined)}</b>
               <button className="icon-button" type="button" aria-label={`Изменить ${item.title}`} onClick={() => startEdit(item)}><Pencil size={15} /></button>
             </article>)}
-          </section>)}
+          </section>
+          })}
         </div>}
     </section>
     {formOpen && wallets.length > 0 && <>

@@ -45,8 +45,9 @@ export function ShoppingPage() {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [filter, setFilter] = useState<ListFilter>('all')
+  const [filter, setFilter] = useState<ListFilter>('planned')
   const [editing, setEditing] = useState<ShoppingItem | null>(null)
+  const [itemFormOpen, setItemFormOpen] = useState(false)
   const [showStoreForm, setShowStoreForm] = useState(false)
   const [selectedStore, setSelectedStore] = useState('')
   const [name, setName] = useState('')
@@ -94,6 +95,15 @@ export function ShoppingPage() {
 
   useEffect(() => { void refresh() }, [refresh])
 
+  useEffect(() => {
+    if (!itemFormOpen) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') resetItemForm()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [itemFormOpen])
+
   const visibleItems = useMemo(() => items.filter((item) =>
     (!selectedStore || item.store === selectedStore) &&
     (filter === 'all' || (filter === 'purchased' ? item.is_purchased : !item.is_purchased))), [filter, items, selectedStore])
@@ -103,6 +113,7 @@ export function ShoppingPage() {
   function resetItemForm() {
     setEditing(null); setName(''); setQuantity('1'); setUnit('шт'); setCustomUnit(false); setUnitPrice(''); setStoreId(selectedStore); setNotes(''); setProductCategory(''); setPurchaseDate('')
     setPhoto(null); setRemovePhoto(false)
+    setItemFormOpen(false)
     if (photoInput.current) photoInput.current.value = ''
   }
 
@@ -110,7 +121,7 @@ export function ShoppingPage() {
     setEditing(item); setName(item.name); setQuantity(String(item.quantity)); setUnit(item.unit); setCustomUnit(!unitOptions.includes(item.unit))
     setUnitPrice(item.unit_price == null ? '' : formatGroupedNumber(String(item.unit_price))); setStoreId(item.store || '')
     setNotes(item.notes || ''); setProductCategory(item.product_category || inferProductCategory(item.name)); setPurchaseDate(item.planned_purchase_date ? item.planned_purchase_date.slice(0, 10) : ''); setPhoto(null); setRemovePhoto(false)
-    window.scrollTo({ top: 0, behavior: 'smooth' })
+    setItemFormOpen(true)
   }
 
   function choosePhoto(file?: File) {
@@ -257,15 +268,18 @@ export function ShoppingPage() {
 
   function addForStore(store: StoreRecord) {
     setEditing(null); setSelectedStore(store.id); setStoreId(store.id); setName(''); setQuantity('1'); setUnit('шт'); setCustomUnit(false); setUnitPrice(''); setNotes(''); setPurchaseDate(''); setPhoto(null); setRemovePhoto(false)
-    document.querySelector('.shopping-item-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    setItemFormOpen(true)
   }
 
   if (!household) return <div className="section-page"><div className="page-heading"><div><div className="eyebrow">СЕМЕЙНЫЙ БЮДЖЕТ</div><h1>Покупки</h1><p>Сначала подключите семью в разделе «Семья».</p></div></div></div>
 
   return <div className="section-page shopping-page">
     <div className="page-heading">
-      <div><div className="eyebrow">СПИСОК СЕМЕЙНЫХ ПОКУПОК</div><h1>Покупки</h1><p>Товары, магазины и ориентировочная стоимость.</p></div>
-      <button className="icon-button" type="button" aria-label="Обновить список" onClick={() => void refresh()}><RefreshCw size={17} /></button>
+      <div><h1>Покупки</h1></div>
+      <div className="shopping-heading-actions">
+        <button className="icon-button" type="button" aria-label="Обновить список" onClick={() => void refresh()}><RefreshCw size={17} /></button>
+        <button className="primary-button" type="button" onClick={() => { resetItemForm(); setStoreId(selectedStore); setItemFormOpen(true) }}><Plus size={16} />Добавить товар</button>
+      </div>
     </div>
     {error && <div className="form-message error-message" role="alert">{error}</div>}
     {notice && <div className="form-message success-message" role="status">{notice}</div>}
@@ -286,8 +300,10 @@ export function ShoppingPage() {
 
     <section className="panel shopping-stores-card"><div className="panel-heading"><div><h2>Магазины</h2><p>{selectedStore ? `Открыт магазин: ${stores.find((store) => store.id === selectedStore)?.name ?? ''}` : 'Откройте магазин, чтобы посмотреть его товары.'}</p></div><div className="shopping-store-heading-actions"><button className="secondary-button" type="button" onClick={() => setShowStoreForm((value) => !value)}><Store size={15} />{showStoreForm ? 'Скрыть форму' : 'Добавить магазин'}</button>{selectedStore && <button className="secondary-button" type="button" onClick={() => setSelectedStore('')}>Все магазины</button>}</div></div>{stores.length === 0 ? <div className="shopping-stores-empty">Добавьте магазин, затем привяжите к нему товары в корзине.</div> : <div className="shopping-store-cards">{stores.map((store) => { const count = items.filter((item) => item.store === store.id).length; const hasCoordinates = store.latitude != null && store.longitude != null && !(store.latitude === 0 && store.longitude === 0); const mapUrl = hasCoordinates ? `https://www.openstreetmap.org/?mlat=${store.latitude}&mlon=${store.longitude}#map=17/${store.latitude}/${store.longitude}` : ''; const imageUrl = storeLogoUrl(store); return <article className={`shopping-store-card ${selectedStore === store.id ? 'selected' : ''}`} key={store.id}><button className="shopping-store-open" type="button" onClick={() => openStore(store)}><span className="shopping-store-card-icon">{imageUrl ? <img src={imageUrl} alt="" /> : <Store size={17} />}</span><span><strong>{store.name}</strong><small>{store.address || 'Адрес не указан'} · {count} товаров</small></span></button><button className="shopping-store-photo-button" type="button" onClick={() => { setStorePhotoTarget(store.id); storePhotoInput.current?.click() }} aria-label={`Добавить или сменить фото магазина ${store.name}`} title="Фото магазина"><ImagePlus size={15} /></button><button className="shopping-store-add" type="button" onClick={() => addForStore(store)} aria-label={`Добавить товар в магазин ${store.name}`} title="Добавить товар"><Plus size={16} /></button>{mapUrl && <button className="shopping-store-map-link" type="button" onClick={() => setMapStore(store)}><MapPin size={13} />На карте</button>}{hasCoordinates && <button className="shopping-store-route" type="button" disabled={distanceLoading === store.id} onClick={() => void calculateDistance(store)}>{distanceLoading === store.id ? 'Считаем…' : storeDistances[store.id] || 'Расстояние'}</button>}{storeRoutes[store.id] && <a className="shopping-store-route-link" href={storeRoutes[store.id]} target="_blank" rel="noreferrer">Открыть маршрут</a>}</article> })}</div>}{mapStore?.latitude != null && mapStore.longitude != null && <div className="shopping-store-map"><div className="shopping-store-map-heading"><strong><MapPin size={15} />{mapStore.name}</strong><button className="icon-button" type="button" aria-label="Закрыть карту" onClick={() => setMapStore(null)}><X size={16} /></button></div><iframe title={`Карта: ${mapStore.name}`} loading="lazy" src={`https://www.openstreetmap.org/export/embed.html?bbox=${mapStore.longitude - 0.01}%2C${mapStore.latitude - 0.006}%2C${mapStore.longitude + 0.01}%2C${mapStore.latitude + 0.006}&layer=mapnik&marker=${mapStore.latitude}%2C${mapStore.longitude}`} /><a href={`https://www.openstreetmap.org/?mlat=${mapStore.latitude}&mlon=${mapStore.longitude}#map=16/${mapStore.latitude}/${mapStore.longitude}`} target="_blank" rel="noreferrer">Открыть большую карту ↗</a></div>}</section>
 
-    <form className="panel shopping-item-form" onSubmit={saveItem}>
-      <div className="panel-heading"><div><h2>{editing ? 'Изменить товар' : 'Добавить товар в корзину'}</h2><p>{selectedStore ? `Магазин: ${stores.find((store) => store.id === selectedStore)?.name}` : 'Цена указывается за выбранную единицу.'}</p></div>{editing && <button className="secondary-button" type="button" onClick={resetItemForm}>Отмена</button>}</div>
+    {itemFormOpen && <>
+      <button type="button" className="shopping-item-popover-backdrop" aria-label="Закрыть форму товара" onClick={resetItemForm} />
+      <form className="shopping-item-form shopping-item-popover" role="dialog" aria-label={editing ? 'Изменить товар' : 'Добавить товар'} onSubmit={saveItem}>
+      <div className="panel-heading"><div><h2>{editing ? 'Изменить товар' : 'Добавить товар в корзину'}</h2><p>{selectedStore ? `Магазин: ${stores.find((store) => store.id === selectedStore)?.name}` : 'Цена указывается за выбранную единицу.'}</p></div><button className="icon-button" type="button" aria-label="Закрыть форму товара" onClick={resetItemForm}><X size={17} /></button></div>
       <div className="shopping-fields">
         <label className="field-label shopping-product-name">Название товара<input required maxLength={120} value={name} onChange={(event) => setName(event.target.value)} placeholder="Например, молоко" /></label>
         <label className="field-label">Магазин<select value={storeId} onChange={(event) => setStoreId(event.target.value)}><option value="">Пока без магазина</option>{stores.map((store) => <option key={store.id} value={store.id}>{store.name}</option>)}</select></label>
@@ -305,11 +321,12 @@ export function ShoppingPage() {
         </div>
       </div>
       <button className="primary-button shopping-submit" type="submit" disabled={saving}>{saving ? <LoaderCircle size={16} className="spin" /> : editing ? <Pencil size={15} /> : <Plus size={16} />}{saving ? 'Сохраняем…' : editing ? 'Сохранить товар' : 'Добавить в список'}</button>
-    </form>
+      </form>
+    </>}
 
     <section className="panel shopping-list-card">
       <div className="panel-heading shopping-list-heading"><div><h2>{selectedStore ? `${stores.find((store) => store.id === selectedStore)?.name ?? 'Магазин'} · товары` : 'Корзина покупок'}</h2><p>{visibleItems.length} товаров{selectedStore ? '' : ` · ${stores.length} магазинов`}</p></div><div className="shopping-filter" role="group" aria-label="Фильтр списка покупок">
-        {([['all', 'Все'], ['planned', 'Купить'], ['purchased', 'Куплено']] as const).map(([key, label]) => <button key={key} type="button" className={filter === key ? 'active' : ''} aria-pressed={filter === key} onClick={() => setFilter(key)}>{label}</button>)}
+        {([['planned', 'Купить'], ['purchased', 'Куплено'], ['all', 'Все']] as const).map(([key, label]) => <button key={key} type="button" className={filter === key ? 'active' : ''} aria-pressed={filter === key} onClick={() => setFilter(key)}>{label}</button>)}
       </div></div>
       {loading ? <div className="household-loading"><LoaderCircle size={20} className="spin" />Загружаем список…</div> : visibleItems.length === 0 ? <div className="empty-list"><span className="empty-list-icon"><ShoppingBasket size={17} /></span><strong>{filter === 'purchased' ? 'Покупок пока нет' : 'Список пока пуст'}</strong><span>{filter === 'purchased' ? 'Отмечайте купленные товары, чтобы видеть их здесь.' : 'Добавьте товар — и его фото, магазин и цена появятся здесь.'}</span></div> : <div className="shopping-items">{visibleItems.map((item) => {
         const store = stores.find((candidate) => candidate.id === item.store)

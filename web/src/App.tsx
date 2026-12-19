@@ -3,7 +3,7 @@ import { Link, NavLink, Route, Routes, useNavigate } from 'react-router-dom'
 import {
   ArrowDownLeft, ArrowRight, ArrowUpRight, Banknote, Bell, ChevronDown, ChevronLeft,
   CreditCard, FileChartColumnIncreasing, Home, LayoutGrid, LogOut,
-  ArrowRightLeft, Menu, MoreHorizontal, Plus, RefreshCw, Search, Settings, ShoppingBasket, SlidersHorizontal, Sparkles,
+  ArrowRightLeft, Menu, MoreHorizontal, Plus, RefreshCw, Search, Settings, ShoppingBasket, SlidersHorizontal,
   Tags, Wallet, X, UsersRound, ChefHat,
 } from 'lucide-react'
 import {
@@ -226,7 +226,7 @@ function DashboardShell() {
   }
 
   return (
-    <div className="app-shell" data-build="20261220-2">
+    <div className="app-shell" data-build="20261220-3">
       <aside
         className={`sidebar ${menuOpen ? 'sidebar-open' : ''}`}
         onTouchStart={startSidebarTouch}
@@ -251,12 +251,6 @@ function DashboardShell() {
           ))}
         </nav>
         <div className="sidebar-spacer" />
-        <div className="sidebar-tip">
-          <span className="tip-icon"><Sparkles size={16} /></span>
-          <strong>Бюджет под контролем</strong>
-          <p>Отслеживайте общие расходы и цели семьи в одном месте.</p>
-          <button type="button" onClick={() => setNoticeOpen(true)}>Узнать больше <ArrowRight size={14} /></button>
-        </div>
         <div className="profile-row">
           <Link to="/profile" className="profile-avatar" aria-label="Открыть личный кабинет">{avatarUrl ? <img src={avatarUrl} alt="" /> : initial}</Link>
           <span className="profile-name"><strong>{displayName}</strong><small>{accountRole}</small></span>
@@ -299,7 +293,6 @@ function DashboardShell() {
             </NavLink>
           ))}
           <NavLink to="/settings" className={({ isActive }) => `mobile-nav-item ${isActive ? 'active' : ''}`}><Settings size={19} /><span>Настройки</span></NavLink>
-          <button className="mobile-nav-item" onClick={() => setMenuOpen(true)}><MoreHorizontal size={20} /><span>Ещё</span></button>
         </nav>
       </main>
       <GlobalSearchModal open={searchOpen} onClose={() => setSearchOpen(false)} />
@@ -340,6 +333,8 @@ function Dashboard() {
   const [dashboardCategories, setDashboardCategories] = useState<Array<{ id: string; name: string; color?: string; operation_type: string }>>([])
   const [chartPeriod, setChartPeriod] = useState<'day' | 'week' | 'month' | 'year'>('week')
   const [chartType, setChartType] = useState<'area' | 'bar' | 'line' | 'pie'>('bar')
+  const [categoryChartType, setCategoryChartType] = useState<'pie' | 'bar'>('pie')
+  const [categoryChartMenuOpen, setCategoryChartMenuOpen] = useState(false)
   const [selectedMonth, setSelectedMonth] = useState(() => { const now = new Date(); return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}` })
   const [dashboardError, setDashboardError] = useState('')
   const [quickTransactionOpen, setQuickTransactionOpen] = useState(false)
@@ -380,6 +375,15 @@ function Dashboard() {
     void refresh()
     return () => { active = false }
   }, [householdId])
+
+  useEffect(() => {
+    if (!categoryChartMenuOpen) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setCategoryChartMenuOpen(false)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [categoryChartMenuOpen])
 
   const [selectedYearNumber, selectedMonthNumber] = selectedMonth.split('-').map(Number)
   const selectedMonthDate = new Date(selectedYearNumber, selectedMonthNumber - 1, 1)
@@ -522,10 +526,23 @@ function Dashboard() {
             : <div className="chart-wrap"><div className="chart-total"><strong>{demo ? "23 840 000 ₫" : format(periodTotal, currency)}</strong></div><SpendChart type={chartType} data={chartData} pieData={chartPieData} currency={currency} isDemo={demo} /></div>}
         </article>
         <article className="panel category-panel">
-          <div className="panel-heading"><div><h2>Расходы по категориям</h2><p>{chartPeriodLabel}</p></div><button className="icon-button subtle" aria-label="Настроить категории"><MoreHorizontal size={20} /></button></div>
-          {chartPieData.length === 0 ? <ChartEmpty /> : <CategoryBars items={chartPieData} currency={currency} format={format} isDemo={demo} />}
+          <div className="panel-heading"><div><h2>Расходы по категориям</h2><p>{chartPeriodLabel}</p></div><button className="icon-button subtle" type="button" aria-label="Выбрать тип диаграммы расходов" onClick={() => setCategoryChartMenuOpen(true)}><MoreHorizontal size={20} /></button></div>
+          {chartPieData.length === 0
+            ? <ChartEmpty />
+            : categoryChartType === 'pie'
+              ? <CategoryDonut items={chartPieData} currency={currency} format={format} isDemo={demo} />
+              : <CategoryBars items={chartPieData} currency={currency} format={format} isDemo={demo} />}
         </article>
       </section>
+
+      {categoryChartMenuOpen && <>
+        <button type="button" className="category-chart-backdrop" aria-label="Закрыть выбор диаграммы" onClick={() => setCategoryChartMenuOpen(false)} />
+        <div className="category-chart-popover" role="dialog" aria-label="Тип диаграммы расходов">
+          <div className="category-chart-popover-heading"><strong>Тип диаграммы</strong><button type="button" className="icon-button" aria-label="Закрыть" onClick={() => setCategoryChartMenuOpen(false)}>×</button></div>
+          <button type="button" className={categoryChartType === 'pie' ? 'active' : ''} onClick={() => { setCategoryChartType('pie'); setCategoryChartMenuOpen(false) }}>Круговая</button>
+          <button type="button" className={categoryChartType === 'bar' ? 'active' : ''} onClick={() => { setCategoryChartType('bar'); setCategoryChartMenuOpen(false) }}>Столбцы</button>
+        </div>
+      </>}
 
       <section className="lower-grid">
         <article className="panel transactions-panel">

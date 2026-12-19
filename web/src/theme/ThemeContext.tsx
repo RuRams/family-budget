@@ -70,6 +70,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     document.documentElement.style.setProperty('--accent', accent)
     const color = accent
     document.documentElement.style.setProperty('--accent-soft', `${color}18`)
+    const themeColor = theme === 'sunset' ? '#181818'
+      : theme === 'midnight' ? '#0b1220'
+      : theme === 'graphite' ? '#17191b'
+      : theme === 'plum-night' ? '#18141f'
+      : theme === 'emerald-night' ? '#101a16'
+      : definition && 'surface' in definition ? definition.surface
+      : '#101925'
+    document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute('content', themeColor)
     localStorage.setItem(THEME_KEY, theme)
     localStorage.setItem(ACCENT_KEY, accent)
   }, [theme, accent])

@@ -109,10 +109,33 @@ export function HouseholdProvider({ children }: { children: ReactNode }) {
       // Resolve the shared household first so one slow secondary request can't keep every route loading.
       setLoading(false)
 
-      const visibleMembers = await pocketbase.collection<HouseholdMember>('household_members').getFullList()
+      const visibleMembers = await pocketbase.collection<HouseholdMember>('household_members').getFullList({ expand: 'user' })
       const activeMembers = visibleMembers
         .filter((member) => member.household === activeHousehold.id && member.status === 'active')
+        .map((member) => {
+          const expandedUser = (member.expand as { user?: RecordModel & { display_name?: string; avatar?: string } } | undefined)?.user
+          if (!expandedUser) return member
+          return {
+            ...member,
+            display_name: member.display_name || expandedUser.display_name || '',
+            avatar_filename: expandedUser.avatar || member.avatar_filename || '',
+          }
+        })
         .sort((first, second) => (first.joined_at ?? '').localeCompare(second.joined_at ?? ''))
+      const resolvedMembers = await Promise.all(activeMembers.map(async (member) => {
+        if (member.avatar_filename) return member
+        try {
+          const user = await pocketbase.collection<RecordModel & { display_name?: string; avatar?: string }>('users').getOne(member.user)
+          return {
+            ...member,
+            display_name: member.display_name || user.display_name || '',
+            avatar_filename: user.avatar || '',
+          }
+        } catch {
+          return member
+        }
+      }))
+      activeMembers.splice(0, activeMembers.length, ...resolvedMembers)
       const ownMember = activeMembers.find((member) => member.user === record.id)
       if (ownMember && ownMember.avatar_filename === undefined && !warnedMissingAvatarField.current) {
         console.warn('Household member avatar field is missing; avatar synchronization is unavailable.')
