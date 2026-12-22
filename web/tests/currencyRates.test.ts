@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { convertCurrency, mergeAvailableRates } from '../src/currency/rates.ts'
+import { formatConverterResult } from '../src/currency/formatConverterResult.ts'
 
 test('keeps cached quotes when a rate refresh is partial', () => {
   const cached = { USD: 1, EUR: 0.92, VND: 25_000, RUB: 80 }
@@ -34,4 +35,10 @@ test('returns no result for missing rates and handles identical currencies', () 
   assert.equal(convertCurrency(3, 'RUB', 'VND', { USD: 1 }), null)
   assert.equal(convertCurrency(3, 'RUB', 'RUB', { USD: 1 }), 3)
   assert.equal(convertCurrency(Number.POSITIVE_INFINITY, 'USD', 'USD', { USD: 1 }), null)
+})
+
+test('converter result rounds to at most three decimal places', () => {
+  assert.equal(formatConverterResult(3176.8358117431).replace(/\s/g, ' '), '3 176,836')
+  assert.equal(formatConverterResult(1.2), '1,2')
+  assert.equal(formatConverterResult(0), '0')
 })

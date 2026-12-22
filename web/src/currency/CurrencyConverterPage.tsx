@@ -4,6 +4,7 @@ import { CustomSelect } from '../components/CustomSelect'
 import { CurrencyFlag } from '../components/CurrencyFlag'
 import { GroupedNumberInput, parseGroupedNumber } from '../components/GroupedNumberInput'
 import { useDisplayCurrency, type SupportedCurrency } from './CurrencyContext'
+import { formatConverterResult } from './formatConverterResult'
 
 const currencies: Array<{ code: SupportedCurrency; name: string }> = [
   { code: 'USD', name: 'Доллар США' },
@@ -44,7 +45,7 @@ export function CurrencyConverterPage() {
           <span className="converter-label">В валюту</span>
           <CustomSelect value={to} ariaLabel="Целевая валюта" onChange={(value) => setTo(value as SupportedCurrency)} options={options} />
           <span className="converter-amount-label">Результат</span>
-          <output className="converter-result" aria-live="polite">{amount.trim() === '' ? '—' : result === null ? 'Курс недоступен' : numberFormat.format(result)}</output>
+          <output className="converter-result" aria-live="polite">{amount.trim() === '' ? '—' : result === null ? 'Курс недоступен' : formatConverterResult(result)}</output>
         </div>
       </div>
       <div className="converter-rates">
