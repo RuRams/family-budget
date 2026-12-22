@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { Fragment, useCallback, useEffect, useState, type FormEvent } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { CalendarClock, ChevronDown, LoaderCircle, Pencil, Plus, RefreshCw, Wallet } from 'lucide-react'
 import type { RecordModel } from 'pocketbase'
@@ -11,7 +11,9 @@ import { formatGroupedNumber, GroupedNumberInput, parseGroupedNumber } from '../
 import { DateTimeWheelPicker } from '../components/DateTimeWheelPicker'
 import { CustomSelect } from '../components/CustomSelect'
 import { CurrencyFlag } from '../components/CurrencyFlag'
-import { DISTINCT_CATEGORY_COLORS, isCurrencyExchangeTransaction, matchesTransactionType, transactionTypeFilter, type TransactionTypeFilter } from './transactionUtils'
+import { CategoryIcon } from '../components/CategoryIcon'
+import { formatRelativeDate } from './relativeDate'
+import { DISTINCT_CATEGORY_COLORS, defaultWalletId, isCurrencyExchangeTransaction, latestTransactionDayKey, limitTransactionsWithDay, localTransactionDayKey, matchesTransactionType, transactionTypeFilter, visibleGroupTransactions, type TransactionTypeFilter } from './transactionUtils'
 
 type WalletRecord = RecordModel & { name: string; currency: SupportedCurrency; household: string; is_active: boolean }
 type CategoryRecord = RecordModel & { name: string; operation_type: 'expense' | 'income'; household: string }
@@ -57,17 +59,21 @@ export function TransactionPage() {
   const [affectsBalance, setAffectsBalance] = useState(true)
   const [groupMode, setGroupMode] = useState<TransactionGroupMode>('day')
   const [formOpen, setFormOpen] = useState(false)
-  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set())
+  const [expandedGroups, setExpandedGroups] = useState<Map<string, boolean>>(new Map())
   const selectedCurrency = transactionCurrency || wallets.find((item) => item.id === wallet)?.currency || (household?.base_currency as SupportedCurrency | undefined) || 'VND'
   const typeFilter = transactionTypeFilter(searchParams.get('type'))
-  const visibleTransactions = transactions.filter((item) => matchesTransactionType(item.type, typeFilter)).slice(0, 100)
+  const filteredTransactions = transactions.filter((item) => matchesTransactionType(item.type, typeFilter))
+  const latestDayKey = latestTransactionDayKey(filteredTransactions)
+  const visibleTransactions = limitTransactionsWithDay(filteredTransactions, 100, groupMode === 'day' ? latestDayKey : undefined)
   const groupedTransactions = groupTransactions(visibleTransactions, groupMode)
+  const previewIds = new Set(visibleTransactions.slice(0, 3).map((item) => item.id))
+  const categoriesById = new Map(categories.map((item) => [item.id, item]))
 
   function setTypeFilter(filter: TransactionTypeFilter) {
     const next = new URLSearchParams(searchParams)
     if (filter === 'all') next.delete('type')
     else next.set('type', filter)
-    setExpandedGroups(new Set())
+    setExpandedGroups(new Map())
     setSearchParams(next)
   }
 
@@ -96,7 +102,7 @@ export function TransactionPage() {
       const activeWallets = loadedWallets.filter((item) => item.is_active)
       setWallets(activeWallets); setCategories(availableCategories); setTransactions(loadedTransactions); setProducts(loadedProducts)
       const requestedWallet = new URLSearchParams(window.location.search).get('wallet')
-      setWallet((current) => activeWallets.some((item) => item.id === requestedWallet) ? requestedWallet! : activeWallets.some((item) => item.id === current) ? current : activeWallets[0]?.id || '')
+      setWallet((current) => activeWallets.some((item) => item.id === requestedWallet) ? requestedWallet! : activeWallets.some((item) => item.id === current) ? current : defaultWalletId(activeWallets))
     } catch (reason) {
       setError(describeError(reason, 'Не удалось загрузить данные. Возможно, сервер ещё не получил правила доступа.'))
     } finally { setLoading(false) }
@@ -141,6 +147,8 @@ export function TransactionPage() {
 
   function openNewTransaction() {
     resetForm()
+    const requestedWallet = searchParams.get('wallet')
+    setWallet(wallets.some((item) => item.id === requestedWallet) ? requestedWallet! : defaultWalletId(wallets))
     setFormOpen(true)
   }
 
@@ -213,30 +221,38 @@ export function TransactionPage() {
             {([['all', 'Все'], ['expense', 'Расходы'], ['income', 'Доходы']] as const).map(([key, label]) => <button key={key} type="button" className={typeFilter === key ? 'active' : ''} aria-pressed={typeFilter === key} onClick={() => setTypeFilter(key)}>{label}</button>)}
           </div>
           <div className="shopping-filter transaction-group-filter" role="group" aria-label="Разбивка истории операций">
-            <button type="button" className={groupMode === 'day' ? 'active' : ''} aria-pressed={groupMode === 'day'} onClick={() => { setExpandedGroups(new Set()); setGroupMode('day') }}>По дням</button>
-            <button type="button" className={groupMode === 'month' ? 'active' : ''} aria-pressed={groupMode === 'month'} onClick={() => { setExpandedGroups(new Set()); setGroupMode('month') }}>По месяцам</button>
+            <button type="button" className={groupMode === 'day' ? 'active' : ''} aria-pressed={groupMode === 'day'} onClick={() => { setExpandedGroups(new Map()); setGroupMode('day') }}>По дням</button>
+            <button type="button" className={groupMode === 'month' ? 'active' : ''} aria-pressed={groupMode === 'month'} onClick={() => { setExpandedGroups(new Map()); setGroupMode('month') }}>По месяцам</button>
           </div>
         </div>
       </div>
       {loading ? <div className="household-loading"><LoaderCircle size={20} className="spin" />Загружаем…</div> : visibleTransactions.length === 0 ? <div className="empty-list"><strong>{transactions.length === 0 ? 'Операций пока нет' : 'Нет операций этого типа'}</strong><span>{transactions.length === 0 ? 'Добавьте первую операцию в форме ниже.' : 'Выберите другой фильтр или добавьте операцию.'}</span></div> :
         <div className="transaction-table">
-          {groupedTransactions.map(([groupKey, items]) => {
-            const expanded = expandedGroups.has(groupKey)
-            return <section className={`transaction-group ${expanded ? 'expanded' : 'collapsed'}`} key={groupKey}>
+          {groupedTransactions.map(([groupKey, items], index) => {
+            const shownItems = visibleGroupTransactions(items, previewIds, expandedGroups.get(groupKey) ?? (groupMode === 'day' && groupKey === latestDayKey ? true : undefined))
+            const expanded = shownItems.length === items.length
+            const groupLabel = formatTransactionGroup(groupKey, groupMode)
+            const year = groupKey.slice(0, 4)
+            const previousYear = groupedTransactions[index - 1]?.[0].slice(0, 4)
+            return <Fragment key={groupKey}>
+            {year !== previousYear && <h3 className="transaction-year-heading">{year} г.</h3>}
+            <section className={`transaction-group ${expanded ? 'expanded' : 'collapsed'}`}>
             <button
               type="button"
               className="transaction-group-heading"
               aria-expanded={expanded}
               onClick={() => setExpandedGroups((current) => {
-                const next = new Set(current)
-                if (next.has(groupKey)) next.delete(groupKey)
-                else next.add(groupKey)
+                const next = new Map(current)
+                next.set(groupKey, !expanded)
                 return next
               })}
             >
-              <strong>{formatTransactionGroup(groupKey, groupMode)}</strong>
+              <span className="transaction-group-date"><strong>{groupLabel}</strong></span>
               <span className="transaction-group-summary">
-                <small className="transaction-group-count">{items.length} {items.length === 1 ? 'операция' : items.length < 5 ? 'операции' : 'операций'}</small>
+                <span className="transaction-group-summary-details">
+                  <small className="transaction-group-count">{items.length} {items.length === 1 ? 'операция' : items.length < 5 ? 'операции' : 'операций'}</small>
+                  {shownItems.length > 0 && !expanded && <small className="transaction-group-more">Ещё {items.length - shownItems.length}</small>}
+                </span>
                 {(() => {
                   const net = items.reduce((sum, item) => {
                     const converted = convert(item.amount, item.currency, currency) ?? 0
@@ -247,13 +263,16 @@ export function TransactionPage() {
                 <ChevronDown className="transaction-group-chevron" size={16} />
               </span>
             </button>
-            {expanded && items.map((item) => <article className="transaction-history-row" key={item.id}>
-              <div className={`transaction-icon ${item.type === 'income' ? 'tone-green' : 'tone-orange'}`}>{item.type === 'income' ? '↗' : '−'}</div>
-              <div className="transaction-copy"><strong>{item.title}{item.updated > item.created && <span className="edited-tag">Изменено</span>}{item.affects_balance === false && <span className="no-balance-tag">{item.type === 'income' ? 'Не суммируется' : 'Без списания'}</span>}</strong><small>{new Date(item.occurred_at).toLocaleString('ru-RU')} · {wallets.find((w) => w.id === item.wallet)?.name || 'Кошелёк'}{item.description ? ` · ${item.description}` : ''}</small></div>
+            {shownItems.map((item) => <article className="transaction-history-row" key={item.id}>
+              {item.category && categoriesById.has(item.category)
+                ? <CategoryIcon name={categoriesById.get(item.category)?.name} className="transaction-category-art" />
+                : <div className={`transaction-icon ${item.type === 'income' ? 'tone-green' : 'tone-orange'}`}>{item.type === 'income' ? '↗' : '−'}</div>}
+              <div className="transaction-copy"><strong>{item.title}{item.updated > item.created && <span className="edited-tag">Изменено</span>}{item.affects_balance === false && <span className="no-balance-tag">{item.type === 'income' ? 'Не суммируется' : 'Без списания'}</span>}</strong><small>{new Date(item.occurred_at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })} · {wallets.find((w) => w.id === item.wallet)?.name || 'Кошелёк'}{item.description ? ` · ${item.description}` : ''}</small></div>
               <b className={`transaction-amount ${item.type === 'income' || item.type === 'refund' ? 'income-text' : item.type === 'expense' ? 'expense-text' : ''}`}>{item.type === 'income' || item.type === 'refund' ? '+' : '−'}{format(item.amount, item.currency, isCurrencyExchangeTransaction(item, categories) ? item.currency as SupportedCurrency : undefined)}</b>
               <button className="icon-button" type="button" aria-label={`Изменить ${item.title}`} onClick={() => startEdit(item)}><Pencil size={15} /></button>
             </article>)}
-          </section>
+            </section>
+            </Fragment>
           })}
         </div>}
     </section>
@@ -263,7 +282,7 @@ export function TransactionPage() {
       <div className="panel-heading"><div><h2>{editing ? 'Изменить операцию' : 'Новая операция'}</h2><p>Дата и время операции указываются отдельно от момента ввода.</p></div><button type="button" className="icon-button" aria-label="Закрыть" onClick={resetForm}><Plus className="transaction-close-icon" size={17} /></button></div>
       <div className="transaction-type-switch" data-active={kind}><button type="button" className={kind === 'expense' ? 'selected expense-selected' : ''} onClick={() => { setKind('expense'); setCategory(''); setAffectsBalance(true) }}>Расход</button><button type="button" className={kind === 'income' ? 'selected income-selected' : ''} onClick={() => { setKind('income'); setCategory(''); setAffectsBalance(true) }}>Доход</button></div>
       {kind === 'expense' && products.length > 0 && <div className="field-label transaction-product-picker">Товар из списка покупок<CustomSelect value="" ariaLabel="Товар из списка покупок" onChange={selectProduct} options={[{ value: '', label: 'Не выбирать товар' }, ...products.map((product) => ({ value: product.id, label: product.name }))]} /></div>}
-      <div className="transaction-fields"><label className="field-label">Название<input required maxLength={160} value={title} onChange={(e) => setTitle(e.target.value)} placeholder={kind === 'expense' ? 'Например, продукты' : 'Например, зарплата'} /></label><label className="field-label">Сумма ({selectedCurrency})<GroupedNumberInput required value={amount} onValueChange={setAmount} /></label><div className="field-label">Валюта<CustomSelect value={selectedCurrency} ariaLabel="Валюта" onChange={(value) => setTransactionCurrency(value as SupportedCurrency)} options={transactionCurrencies.map(({ code }) => ({ value: code, label: code, icon: <CurrencyFlag code={code} /> }))} /></div><div className="field-label">Кошелёк<CustomSelect value={wallet} ariaLabel="Кошелёк" onChange={setWallet} options={wallets.map((item) => ({ value: item.id, label: `${item.name} · ${item.currency}` }))} /></div><div className="field-label">Категория<CustomSelect value={category} ariaLabel="Категория" onChange={setCategory} options={[{ value: '', label: 'Без категории' }, ...categories.filter((item) => item.operation_type === kind).map((item) => ({ value: item.id, label: item.name }))]} /></div><div className="field-label"><span><CalendarClock size={13} /> Дата и время</span><DateTimeWheelPicker value={occurredAt} onChange={setOccurredAt} /></div><label className="field-label">Комментарий<input maxLength={2000} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Необязательно" /></label></div>
+      <div className="transaction-fields"><label className="field-label">Название<input required maxLength={160} value={title} onChange={(e) => setTitle(e.target.value)} placeholder={kind === 'expense' ? 'Например, продукты' : 'Например, зарплата'} /></label><label className="field-label">Сумма ({selectedCurrency})<GroupedNumberInput required value={amount} onValueChange={setAmount} /></label><div className="field-label">Валюта<CustomSelect value={selectedCurrency} ariaLabel="Валюта" onChange={(value) => setTransactionCurrency(value as SupportedCurrency)} options={transactionCurrencies.map(({ code }) => ({ value: code, label: code, icon: <CurrencyFlag code={code} /> }))} /></div><div className="field-label">Кошелёк<CustomSelect value={wallet} ariaLabel="Кошелёк" onChange={setWallet} options={wallets.map((item) => ({ value: item.id, label: `${item.name} · ${item.currency}` }))} /></div><div className="field-label">Категория<CustomSelect value={category} ariaLabel="Категория" onChange={setCategory} options={[{ value: '', label: 'Без категории' }, ...categories.filter((item) => item.operation_type === kind).map((item) => ({ value: item.id, label: item.name, icon: <CategoryIcon name={item.name} className="category-select-art" /> }))]} /></div><div className="field-label"><span><CalendarClock size={13} /> Дата и время</span><DateTimeWheelPicker value={occurredAt} onChange={setOccurredAt} /></div><label className="field-label">Комментарий<input maxLength={2000} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Необязательно" /></label></div>
       <label className="balance-effect-option"><input type="checkbox" role="switch" checked={kind === 'income' ? !affectsBalance : affectsBalance} onChange={(event) => setAffectsBalance(kind === 'income' ? !event.target.checked : event.target.checked)} /><span className="ios-switch" aria-hidden="true" /><span className="balance-effect-copy"><strong>{kind === 'income' ? 'Не суммировать в текущем балансе кошелька' : 'Вычесть из текущего баланса кошелька'}</strong><small>{kind === 'income' ? 'Доход останется в истории, но не изменит текущий остаток.' : 'Выключите, если расход уже учтён в начальном остатке.'}</small></span></label>
       <button className="primary-button transaction-submit" disabled={busy}>{busy ? <LoaderCircle size={16} className="spin" /> : editing ? <Pencil size={16} /> : <Plus size={16} />}{busy ? 'Сохраняем…' : editing ? 'Сохранить изменения' : 'Добавить операцию'}</button>
       </form>
@@ -282,10 +301,8 @@ function describeError(reason: unknown, fallback: string) {
 
 function transactionGroupKey(item: TransactionRecord, mode: TransactionGroupMode) {
   const date = new Date(item.occurred_at)
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return mode === 'month' ? `${year}-${month}` : `${year}-${month}-${day}`
+  const day = localTransactionDayKey(date)
+  return mode === 'month' ? day.slice(0, 7) : day
 }
 
 function groupTransactions(transactions: readonly TransactionRecord[], mode: TransactionGroupMode) {
@@ -302,8 +319,8 @@ function groupTransactions(transactions: readonly TransactionRecord[], mode: Tra
 function formatTransactionGroup(key: string, mode: TransactionGroupMode) {
   if (mode === 'month') {
     const [year, month] = key.split('-').map(Number)
-    return new Date(year, month - 1, 1).toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' })
+    return new Date(year, month - 1, 1).toLocaleDateString('ru-RU', { month: 'long' })
   }
   const [year, month, day] = key.split('-').map(Number)
-  return new Date(year, month - 1, day).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' })
+  return formatRelativeDate(new Date(year, month - 1, day))
 }

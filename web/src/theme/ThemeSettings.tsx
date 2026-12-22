@@ -1,9 +1,11 @@
 import { useRef, useState } from 'react'
-import { Check, ImagePlus, Palette, Scaling, Trash2 } from 'lucide-react'
+import { Check, ImagePlus, Palette, Scaling, Tags, Trash2 } from 'lucide-react'
 import { themes, uiScales, useTheme } from './ThemeContext'
+import { CategoryIcon } from '../components/CategoryIcon'
+import { categoryIconStyles } from '../transactions/categoryIcons'
 
 export default function ThemeSettings() {
-  const { theme, setTheme, accent, setAccent, accentColors, uiScale, setUiScale, backgroundImage, saveBackgroundImage, clearBackgroundImage } = useTheme()
+  const { theme, setTheme, accent, setAccent, accentColors, uiScale, setUiScale, categoryIconStyle, setCategoryIconStyle, backgroundImage, saveBackgroundImage, clearBackgroundImage } = useTheme()
   const fileRef = useRef<HTMLInputElement>(null)
   const [imageError, setImageError] = useState('')
   const [savingImage, setSavingImage] = useState(false)
@@ -37,6 +39,16 @@ export default function ThemeSettings() {
         <div className="settings-card-heading"><span className="settings-icon"><Scaling size={18} /></span><div><h2>Размер интерфейса</h2><p>Увеличьте шрифт, кнопки и остальные элементы.</p></div></div>
         <div className="ui-scale-options" role="group" aria-label="Размер интерфейса">
           {uiScales.map((item) => <button key={item.id} type="button" className={`ui-scale-choice ${uiScale === item.id ? 'selected' : ''}`} aria-pressed={uiScale === item.id} onClick={() => setUiScale(item.id)}><strong>{item.name}</strong><small>{Math.round(item.factor * 100)}%</small></button>)}
+        </div>
+      </section>
+
+      <section className="panel settings-card">
+        <div className="settings-card-heading"><span className="settings-icon"><Tags size={18} /></span><div><h2>Иконки категорий</h2><p>Стиль значков в категориях и истории операций. Настройка сохраняется в этом браузере.</p></div></div>
+        <div className="category-icon-style-options" role="group" aria-label="Стиль иконок категорий">
+          {categoryIconStyles.map((item) => <button key={item.id} type="button" className={`category-icon-style-choice ${categoryIconStyle === item.id ? 'selected' : ''}`} aria-pressed={categoryIconStyle === item.id} onClick={() => setCategoryIconStyle(item.id)}>
+            <span className="category-icon-style-preview"><CategoryIcon name="Продукты" style={item.id} /><CategoryIcon name="Транспорт" style={item.id} /><CategoryIcon name="Подарки" style={item.id} /></span>
+            <strong>{item.name}</strong>
+          </button>)}
         </div>
       </section>
 
@@ -76,6 +88,14 @@ export default function ThemeSettings() {
         </div>
         <p className="settings-footnote">Изображение хранится только в этом браузере и не отправляется в аккаунт. Максимальный размер — 8 МБ.</p>
         {imageError && <p className="settings-error" role="alert">{imageError}</p>}
+      </section>
+
+      <section className="panel settings-card app-version-card" aria-label="Сведения о приложении">
+        <div className="settings-card-heading"><span className="settings-icon">i</span><div><h2>О приложении</h2><p>Информация для проверки установленной версии.</p></div></div>
+        <dl className="app-version-list">
+          <div><dt>Версия приложения</dt><dd>{__APP_VERSION__}</dd></div>
+          <div><dt>Версия сборки</dt><dd>{__BUILD_VERSION__}</dd></div>
+        </dl>
       </section>
     </div>
   )

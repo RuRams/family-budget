@@ -10,6 +10,7 @@ import { GroupedNumberInput, parseGroupedNumber } from './GroupedNumberInput'
 import { DateTimeWheelPicker } from './DateTimeWheelPicker'
 import { CustomSelect } from './CustomSelect'
 import { CurrencyFlag } from './CurrencyFlag'
+import { CategoryIcon } from './CategoryIcon'
 
 type WalletRecord = RecordModel & { name: string; currency: SupportedCurrency; is_active: boolean }
 type CategoryRecord = RecordModel & { name: string; operation_type: 'expense' | 'income' }
@@ -130,7 +131,7 @@ export function QuickTransactionModal({ open, onClose, onSaved }: { open: boolea
           <label className="field-label">Сумма ({selectedCurrency})<GroupedNumberInput required value={amount} onValueChange={setAmount} /></label>
           <div className="field-label">Валюта<CustomSelect value={selectedCurrency} ariaLabel="Валюта" onChange={(value) => setCurrency(value as SupportedCurrency)} options={transactionCurrencies.map((code) => ({ value: code, label: code, icon: <CurrencyFlag code={code} /> }))} /></div>
           <div className="field-label">Кошелёк<CustomSelect value={wallet} ariaLabel="Кошелёк" onChange={setWallet} options={wallets.map((item) => ({ value: item.id, label: `${item.name} · ${item.currency}` }))} /></div>
-          <div className="field-label">Категория<CustomSelect value={category} ariaLabel="Категория" onChange={setCategory} options={[{ value: '', label: 'Без категории' }, ...categories.filter((item) => item.operation_type === kind).map((item) => ({ value: item.id, label: item.name }))]} /></div>
+          <div className="field-label">Категория<CustomSelect value={category} ariaLabel="Категория" onChange={setCategory} options={[{ value: '', label: 'Без категории' }, ...categories.filter((item) => item.operation_type === kind).map((item) => ({ value: item.id, label: item.name, icon: <CategoryIcon name={item.name} className="category-select-art" /> }))]} /></div>
           <div className="field-label"><span>Дата и время</span><DateTimeWheelPicker value={occurredAt} onChange={setOccurredAt} /></div>
           <label className="field-label">Комментарий<input maxLength={2000} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Необязательно" /></label>
         </div>

@@ -6,6 +6,7 @@ import { pocketbase } from '../lib/pocketbase'
 import { useHousehold } from '../household/HouseholdContext'
 import { useDisplayCurrency } from '../currency/CurrencyContext'
 import { getProductCategory, productCategories } from './productCategories'
+import { CategoryIcon } from '../components/CategoryIcon'
 
 type ShoppingProduct = RecordModel & {
   household: string
@@ -66,10 +67,10 @@ export function ProductCategoriesPage() {
           {item.unit_price ? <b>{format(item.unit_price * item.quantity, item.currency)}</b> : <small>Цена не указана</small>}
         </article>
       })}</div>}
-    </> : loading ? <div className="household-loading"><LoaderCircle size={20} className="spin" />Загружаем категории…</div> : <div className="product-category-grid">{productCategories.map(({ name, icon: Icon, color }) => {
+    </> : loading ? <div className="household-loading"><LoaderCircle size={20} className="spin" />Загружаем категории…</div> : <div className="product-category-grid">{productCategories.map(({ name }) => {
       const count = categorizedItems.filter((item) => item.categoryName === name).length
       return <button className="product-category-card" type="button" key={name} onClick={() => setActiveCategory(name)}>
-        <span className="product-category-icon" style={{ color, backgroundColor: `${color}18` }}><Icon size={19} /></span>
+        <CategoryIcon name={name} className="product-category-art" />
         <span className="product-category-card-copy"><strong>{name}</strong><small>{count} {count === 1 ? 'товар' : count > 1 && count < 5 ? 'товара' : 'товаров'}</small></span>
         <span className="product-category-arrow">›</span>
       </button>
